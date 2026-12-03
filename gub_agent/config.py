@@ -519,6 +519,19 @@ ASK_CONTRACT: bool = os.environ.get("ASK_CONTRACT", "0").lower() in ("1", "true"
 # engine's tools and prompt are unchanged. Read at import.
 FLOAT_SOURCE: bool = os.environ.get("FLOAT_SOURCE", "0").lower() in ("1", "true", "yes")
 
+# The HR handbook as a /ask source (tools/handbook.py): passages from the
+# handbook UB indexes itself (UB D49), read through UB's /knowledge/search as
+# the person, gated by UB's knowledge_reader grant. Offered only on the /ask
+# engine (ASK_CONTRACT) and only when on: turn it on once UB serves the search
+# in that environment and knows the `knowledge` source; deploy UB first, or an
+# older UB reads a handbook fact as a UB one. Off, the default, the engine's
+# tools and prompt are unchanged. Read at import.
+KNOWLEDGE_SOURCE: bool = os.environ.get("KNOWLEDGE_SOURCE", "0").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
 # Workspace as a /ask source (gub-agent#90, agents/workspace.py): Gemini
 # Enterprise's streamAssist, called as the person with the token the query
 # agent service puts in `temp:workspace_token`. WORKSPACE_ENGINE is the Gemini

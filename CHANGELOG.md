@@ -15,6 +15,25 @@ remaining exposures) lives in internal notes instead of this public log.
 
 ## [Unreleased]
 
+### Added (2026-12-03) — the HR handbook as an /ask source
+
+- **`search_hr_handbook(query)`**: passages from the HR handbook UB indexes
+  itself (UB D49), through UB's `/knowledge/search`, as the person. Each
+  passage names its document and the office it is for ("all offices" when it
+  is global), and is one evidence row with a colon-free id
+  (`<document id>#<n>`).
+- **`/ask`'s `knowledge` source**: reported in every answer (`skipped` when
+  not offered or not needed); a handbook fact names its document in `ref`
+  (`type: "document"`, UB's document id, title and link), rebuilt from the
+  row id so it survives the index cap. A UB error (`KNOWLEDGE_NO_GRANT`, …)
+  is a failed source, not a failed turn.
+- **The prompt section** says to answer from the person's office when UB
+  knows it, otherwise to give each office's answer under its own name, never
+  merged, and never to advise on one person's own case.
+- **Off by default (`KNOWLEDGE_SOURCE`)**, and only on the `/ask` engine
+  (`ASK_CONTRACT`): off, the engine's tools and prompt are unchanged. Deploy
+  UB with `/knowledge/search` and the `knowledge` source first.
+
 ### Added (2026-11-21) — staffing capacity from Runn and Float
 
 - **`runn_capacity(start, end, office?, role?, skill?, team?, person?)`**

@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
+from gub_agent.schemas.ask import SOURCES
 from query_service.app import create_app
 from query_service.connect import ASSIST_SCOPE, STATE_COOKIE
 from query_service.grants import put_grant
@@ -247,7 +248,8 @@ async def test_the_api_shows_and_deletes_the_persons_own_connection(service):
 
 
 def _workspace_ok(service) -> None:
-    sources = {s: {"status": "skipped"} for s in ("ub", "runn")} | {"workspace": {"status": "ok"}}
+    sources = {s: {"status": "skipped"} for s in SOURCES if s != "workspace"}
+    sources["workspace"] = {"status": "ok"}
     service.engine.script = [ask_event({"ask_answer": answer(sources=sources)})]
 
 
@@ -287,7 +289,7 @@ async def test_no_notice_when_workspace_did_not_answer(service):
 
 
 async def test_not_connected_carries_this_services_connect_link(service):
-    sources = {s: {"status": "skipped"} for s in ("ub", "runn")} | {
+    sources = {s: {"status": "skipped"} for s in SOURCES if s != "workspace"} | {
         "workspace": {
             "status": "error",
             "error": {"code": "WORKSPACE_NOT_CONNECTED", "message": "Connect.", "link": None},
