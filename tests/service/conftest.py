@@ -26,6 +26,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from gub_agent.schemas.ask import SOURCES
 from query_service.app import create_app
 from query_service.auth import UbTokenVerifier
 from query_service.config import Settings
@@ -105,7 +106,7 @@ def answer(**over: Any) -> dict[str, Any]:
     """A valid `AskResponse` as the `/ask` turn would stream it."""
     body = {
         **_valid_dict(),
-        "sources": {s: {"status": "skipped"} for s in ("ub", "runn", "workspace")},
+        "sources": {s: {"status": "skipped"} for s in SOURCES},
         "conversation_id": "engine-session-id",
     }
     body.update(over)
