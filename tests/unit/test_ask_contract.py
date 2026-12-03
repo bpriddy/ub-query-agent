@@ -46,7 +46,7 @@ from gub_agent.schemas.ask import AskResponse, ProgressEvent, SourceReport
 
 from .test_format_gate import _scripted, _valid_dict
 
-ALL_SKIPPED = {s: {"status": "skipped"} for s in ("ub", "runn", "workspace")}
+ALL_SKIPPED = {s: {"status": "skipped"} for s in ("ub", "runn", "workspace", "knowledge")}
 
 
 def _answer(**over) -> dict:
@@ -175,6 +175,7 @@ def test_facts_and_records_come_from_the_tools_behind_the_evidence():
         "ub": "ok",
         "runn": "skipped",
         "workspace": "skipped",
+        "knowledge": "skipped",
     }
     assert response.conversation_id == "conv-1"
     # The formatter's prose is carried untouched.
@@ -336,3 +337,88 @@ async def test_a_rundown_the_gate_accepted_is_not_rejected_on_the_way_out():
     sent = streamed[-1].custom_metadata[ASK_ANSWER_KEY]
     assert sent["kind"] == "answer"
     assert len(sent["blocks"][0]["items"][0].split()) == 30
+
+
+# ── the HR handbook (tools/handbook.py) ──────────────────────────────────────
+
+DOC = "0190f5c2-0000-7000-8000-000000000001"
+
+
+def _handbook_index(invocation_id: str, passage: dict) -> dict:
+    ctx = SimpleNamespace(invocation_id=invocation_id)
+    reset_evidence_index(ctx)
+    record_evidence(SimpleNamespace(name="search_hr_handbook"), {}, ctx, {"passages": [passage]})
+    return evidence_index(invocation_id)
+
+
+PASSAGE = {
+    "id": f"{DOC}#3",
+    "document_id": DOC,
+    "title": "Leave policy",
+    "office": "New York",
+    "folder": "NYC",
+    "where": "p. 2",
+    "text": "What the policy says.",
+    "link": "https://docs.example/1AbC",
+}
+
+
+def _handbook_payload(evidence_id: str) -> AnswerPayload:
+    base = _valid_dict()
+    [fact] = base["facts"]
+    fact.update(
+        evidence_id=evidence_id, entity_id=None, field="text", value="What the policy says."
+    )
+    base["citations"] = [evidence_id]
+    return AnswerPayload.model_validate(base)
+
+
+def test_a_handbook_fact_names_the_document_its_passage_came_from():
+    index = _handbook_index("inv-hb", PASSAGE)
+    log = SourceLog()
+    log.called("search_hr_handbook")
+    log.answered("search_hr_handbook", {"passages": [PASSAGE]})
+    response = build_response(
+        _handbook_payload(f"search_hr_handbook:{DOC}#3:text"), index, log, None
+    )
+
+    [fact] = response.facts
+    assert fact.source == "knowledge"
+    assert fact.ref is not None
+    assert fact.ref.model_dump() == {
+        "type": "document",
+        "id": DOC,
+        "title": "Leave policy",
+        "uri": "https://docs.example/1AbC",
+    }
+    assert response.records == []
+    assert response.sources["knowledge"].status == "ok"
+
+
+def test_a_handbook_ref_survives_an_index_without_the_rows_fields():
+    # The cap may evict a stub's field rows; the document id is in the row id.
+    response = build_response(
+        _handbook_payload(f"search_hr_handbook:{DOC}#0"), {}, SourceLog(), None
+    )
+    [fact] = response.facts
+    assert fact.ref is not None
+    assert (fact.ref.id, fact.ref.title, fact.ref.uri) == (DOC, None, None)
+
+
+def test_a_handbook_failure_is_a_failed_source_not_a_failed_turn():
+    log = SourceLog()
+    log.called("search_hr_handbook")
+    log.answered(
+        "search_hr_handbook",
+        {"error": True, "status": 403, "code": "KNOWLEDGE_NO_GRANT", "message": "No grant"},
+    )
+    report = log.reports()["knowledge"]
+    assert report.status == "error"
+    assert report.error is not None and report.error.code == "KNOWLEDGE_NO_GRANT"
+
+
+def test_a_handbook_fact_needs_a_ref():
+    with pytest.raises(ValidationError, match="knowledge fact needs a ref"):
+        AskResponse.model_validate(
+            _answer(facts=[{**_valid_dict()["facts"][0], "source": "knowledge"}])
+        )

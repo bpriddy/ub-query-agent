@@ -91,6 +91,7 @@ from .config import (
     CRITIC_PARALLEL,
     EAGER_ADK_IMPORTS,
     FLOAT_SOURCE,
+    KNOWLEDGE_SOURCE,
     build_model,
     build_thinking_planner,
 )
@@ -99,6 +100,7 @@ from .models import bind_model_call
 from .prompts import (
     EXECUTOR_INSTRUCTION,
     FLOAT_GUIDANCE,
+    HANDBOOK_GUIDANCE,
     RUNN_GUIDANCE,
     TENANT_EXECUTOR_INSTRUCTION,
 )
@@ -111,10 +113,14 @@ from .sandbox import (
 from .tenant import tenant_instruction
 from .tools import ALL_TOOLS
 from .tools.float import FLOAT_TOOLS
+from .tools.handbook import HANDBOOK_TOOLS
 from .tools.runn import RUNN_TOOLS
 
 # Float joins Runn only on an /ask engine that turns it on (config.FLOAT_SOURCE).
 FLOAT_ON = ASK_CONTRACT and FLOAT_SOURCE
+
+# The HR handbook likewise, only where config.KNOWLEDGE_SOURCE is on.
+KNOWLEDGE_ON = ASK_CONTRACT and KNOWLEDGE_SOURCE
 
 
 def _before_agent(callback_context):
@@ -210,6 +216,7 @@ executor_agent = Agent(
                 EXECUTOR_INSTRUCTION
                 + (RUNN_GUIDANCE if ASK_CONTRACT else "")
                 + (FLOAT_GUIDANCE if FLOAT_ON else "")
+                + (HANDBOOK_GUIDANCE if KNOWLEDGE_ON else "")
             ),
             role="executor",
         ),
@@ -228,8 +235,12 @@ executor_agent = Agent(
     planner=build_thinking_planner(EXECUTOR_THINKING_LEVEL),
     # Runn is a source only on the /ask engine (config.ASK_CONTRACT); every
     # other engine is offered exactly today's tools.
-    # Float is offered only where FLOAT_SOURCE is on too.
-    tools=ALL_TOOLS + (RUNN_TOOLS if ASK_CONTRACT else []) + (FLOAT_TOOLS if FLOAT_ON else []),
+    # Float is offered only where FLOAT_SOURCE is on too, the HR handbook only
+    # where KNOWLEDGE_SOURCE is.
+    tools=ALL_TOOLS
+    + (RUNN_TOOLS if ASK_CONTRACT else [])
+    + (FLOAT_TOOLS if FLOAT_ON else [])
+    + (HANDBOOK_TOOLS if KNOWLEDGE_ON else []),
     # Reset the per-pass round + tool budgets at the start of each executor pass
     # (so critic-requested retries aren't born over budget). See _before_agent.
     before_agent_callback=_before_agent,
