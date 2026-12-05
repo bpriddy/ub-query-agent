@@ -7,8 +7,7 @@ people-tags, time-offs/leave, holiday-groups, placeholders, projects,
 assignments), and the matching UB records (offices, staff, staff metadata).
 
 Everything is written by hand here, then `python -m
-tests.evals.runn_resourcing.world` dumps it to `fixtures/` as JSON, with the
-same agency in Float's shapes (float_world.py); the eval and its tests read
+tests.evals.runn_resourcing.world` dumps it to `fixtures/` as JSON; the eval and its tests read
 the JSON. The dates are fixed: the eval pins "today" to
 TODAY (a Wednesday), so "next week" is the week of 2026-11-23, US
 Thanksgiving week.
@@ -719,31 +718,20 @@ def build_ub() -> dict:
 
 
 def build() -> dict:
-    from . import float_world
-
-    runn = build_runn()
-    return {
-        "today": TODAY.isoformat(),
-        "runn": runn,
-        "ub": build_ub(),
-        "float": float_world.build(runn),
-    }
+    return {"today": TODAY.isoformat(), "runn": build_runn(), "ub": build_ub()}
 
 
 def write() -> None:
     FIXTURES.mkdir(exist_ok=True)
     world = build()
-    for name in ("runn", "ub", "float"):
+    for name in ("runn", "ub"):
         (FIXTURES / f"{name}.json").write_text(json.dumps(world[name], indent=1) + "\n")
 
 
 def load() -> dict:
     return {
         "today": TODAY.isoformat(),
-        **{
-            name: json.loads((FIXTURES / f"{name}.json").read_text())
-            for name in ("runn", "ub", "float")
-        },
+        **{name: json.loads((FIXTURES / f"{name}.json").read_text()) for name in ("runn", "ub")},
     }
 
 

@@ -13,10 +13,17 @@ query-parameter allowlist (anything else is a 400 RUNN_BAD_QUERY),
 pages. As in Runn, a LIST of people carries no skills or custom fields; only
 GET /people/:id does. Date filters match on overlap.
 
-The Float half is the relay of gcp-universal-backend#264 over the same agency
-in Float's shapes (float_world.py), with `/reports/people` computed from the
-ground truth. Only the planners in `sources` are configured; the other relay
-answers 503 *_NOT_CONFIGURED, as UB does without a key.
+Only the planners in `sources` are configured; without Runn, the relays
+answer 503 *_NOT_CONFIGURED, as UB does without a key.
+
+The resourcing half is the relay of gcp-universal-backend#301
+(`/relay/resourcing/*`) over a Runn leg built from the same Runn records the
+way the leg's `aggregate_v1` views are (runn-resourcing-dashboard
+`lib/db/migrations/aggregate_v1.sql`): people, projects, assignments,
+working_patterns, time_off and source, blended (each row with `source`),
+with resourcing's query syntax (tests/helpers.py `resourcing_read`). Capacity
+is computed from the ground truth (truth.py), since resourcing computes it;
+`capacity=False` answers 503 RESOURCING_CAPACITY_OFF, as UB does today.
 
 The UB half is what the agent's UB tools call: /org/staff (+ :id, :id/metadata),
 /org/resourcing (`type` required; `officeId` and `q` ignored, as UB's
@@ -35,8 +42,12 @@ import asyncio
 import json
 import re
 from collections import defaultdict
+from datetime import date, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
+
+from tests.evals.runn_resourcing.truth import DAYS, Truth, d, workdays
+from tests.helpers import resourcing_read
 
 TIME_OFF = ["id", "personId", "startDate", "endDate", "minutesPerDay"]
 # The relay's FIELDS (runn.client.ts), resource by resource.
@@ -134,113 +145,6 @@ COLLECTION_PERSON_DROPS = ("skills", "customFields")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INT = re.compile(r"^[1-9]\d*$")
 
-# The Float relay (float.client.ts): resources, fields kept, params allowed.
-FLOAT_FIELDS = {
-    "people": [
-        "people_id",
-        "name",
-        "email",
-        "job_title",
-        "role_id",
-        "department",
-        "employee_type",
-        "work_days_hours",
-        "people_type_id",
-        "active",
-        "tags",
-        "region_id",
-        "start_date",
-        "end_date",
-        "created",
-        "modified",
-    ],
-    "departments": ["department_id", "parent_id", "name"],
-    "roles": ["id", "name", "people_ids", "people_count", "created", "modified"],
-    "projects": [
-        "project_id",
-        "name",
-        "client_id",
-        "tags",
-        "status",
-        "stage_id",
-        "non_billable",
-        "active",
-        "project_manager",
-        "start_date",
-        "end_date",
-        "created",
-        "modified",
-    ],
-    "clients": ["client_id", "name"],
-    "tasks": [
-        "task_id",
-        "root_task_id",
-        "parent_task_id",
-        "project_id",
-        "phase_id",
-        "task_meta_id",
-        "name",
-        "people_id",
-        "people_ids",
-        "start_date",
-        "end_date",
-        "start_time",
-        "hours",
-        "status",
-        "billable",
-        "repeat_state",
-        "repeat_end_date",
-        "created",
-        "modified",
-    ],
-    "timeoffs": [
-        "timeoff_id",
-        "timeoff_type_id",
-        "people_ids",
-        "start_date",
-        "end_date",
-        "start_time",
-        "hours",
-        "full_day",
-        "status",
-        "repeat_state",
-        "repeat_end",
-        "created",
-        "modified",
-    ],
-    "timeoff-types": ["timeoff_type_id", "timeoff_type_name", "active"],
-    "public-holidays": ["id", "name", "region", "dates"],
-    "holidays": ["holiday_id", "name", "date", "end_date"],
-}
-FLOAT_ID = {
-    "people": "people_id",
-    "departments": "department_id",
-    "roles": "id",
-    "projects": "project_id",
-    "clients": "client_id",
-    "tasks": "task_id",
-    "timeoffs": "timeoff_id",
-}
-FLOAT_PAGE = {"page", "per-page"}
-FLOAT_LIST = FLOAT_PAGE | {"sort", "modified_since"}
-FLOAT_RANGE = {"start_date", "end_date"}
-FLOAT_PARAMS = {
-    "people": FLOAT_LIST
-    | {"active", "department_id", "email", "people_type_id", "employee_type", "tag_name"},
-    "departments": FLOAT_PAGE,
-    "roles": FLOAT_PAGE | {"expand"},
-    "projects": FLOAT_LIST | {"client_id", "active", "non_billable", "status", "tag_name"},
-    "clients": FLOAT_PAGE,
-    "tasks": FLOAT_LIST
-    | FLOAT_RANGE
-    | {"client_id", "project_id", "phase_id", "task_meta_id", "people_id", "billable", "status"},
-    "timeoffs": FLOAT_LIST | FLOAT_RANGE | {"full_day", "status", "timeoff_type_id"},
-    "timeoff-types": FLOAT_PAGE | {"active"},
-    "public-holidays": FLOAT_PAGE | FLOAT_RANGE | {"year", "region"},
-    "holidays": FLOAT_PAGE,
-}
-FLOAT_PAIRED = {"tasks", "timeoffs", "public-holidays"}
-
 
 def _pick(resource: str, row: dict) -> dict:
     out = {k: row[k] for k in RUNN_FIELDS[resource] if k in row}
@@ -265,13 +169,6 @@ def _bad(name: str, resource: str) -> tuple[int, dict]:
     }
 
 
-def _float_bad(name: str, resource: str) -> tuple[int, dict]:
-    return 400, {
-        "code": "FLOAT_BAD_QUERY",
-        "message": f'Float {resource} does not take the "{name}" parameter here.',
-    }
-
-
 def _overlaps(row: dict, start: str | None, end: str | None, s="startDate", e="endDate") -> bool:
     if start and (row.get(e) or "9999") < start:
         return False
@@ -286,21 +183,17 @@ NOT_CONFIGURED = {
             "message": "The Runn relay is not configured in this environment (no Runn API key).",
         },
     ),
-    "float": (
-        503,
-        {
-            "code": "FLOAT_NOT_CONFIGURED",
-            "message": "The Float relay is not configured in this environment.",
-        },
-    ),
 }
 
 
 class FakeUb:
-    def __init__(self, world: dict, sources: tuple[str, ...] = ("runn",)) -> None:
+    def __init__(
+        self, world: dict, sources: tuple[str, ...] = ("runn",), capacity: bool = True
+    ) -> None:
         self.world = world
+        #: Whether UB serves /relay/resourcing/capacity (RESOURCING_CAPACITY).
+        self.capacity = capacity
         self.runn = world["runn"]
-        self.float = world.get("float")
         self.ub = world["ub"]
         #: The planners this UB has a key for; the other relay answers 503.
         self.sources = sources
@@ -372,10 +265,13 @@ class FakeUb:
             if "runn" not in self.sources:
                 return NOT_CONFIGURED["runn"]
             return self.relay(segs[2:], params)
-        if segs[:2] == ["relay", "float"] and method == "GET":
-            if "float" not in self.sources or self.float is None:
-                return NOT_CONFIGURED["float"]
-            return self.float_relay(segs[2:], params)
+        if segs[:2] == ["relay", "resourcing"] and method == "GET":
+            if "runn" not in self.sources:
+                return 503, {
+                    "code": "RESOURCING_NOT_CONFIGURED",
+                    "message": "The resourcing relay is not configured in this environment.",
+                }
+            return self.resourcing_relay(segs[2:], params)
         if segs[:1] == ["org"]:
             return self.org(method, segs[1:], params, body)
         return 404, {"code": "NOT_FOUND", "message": "not found"}
@@ -515,78 +411,224 @@ class FakeUb:
             rows = [a for a in rows if _overlaps(a, params.get("startDate"), params.get("endDate"))]
         return self._page(resource, rows, params, drops)
 
-    # ── Float relay ──
-    def float_relay(self, segs: list[str], params: dict) -> tuple[int, Any]:
-        fl = self.float
-        if segs == ["reports", "people"]:
-            for name in params:
-                if name not in FLOAT_RANGE | {"people_id"}:
-                    return _float_bad(name, "reports/people")
-            if not (params.get("start_date") and params.get("end_date")):
-                return _float_bad("start_date", "reports/people")
-            from .float_world import people_report
+    # ── resourcing relay (Runn as its one leg) ──
+    def _resourcing_views(self) -> dict[str, list[dict]]:
+        if hasattr(self, "_views"):
+            return self._views
+        r = self.runn
+        truth = Truth(self.world)
+        teams = {t["id"]: t["name"] for t in r["teams"]}
+        clients = {c["id"]: c["name"] for c in r["clients"]}
+        roles = {x["id"]: x["name"] for x in r["roles"]}
+        placeholders = {p["id"] for p in r["placeholders"]}
+        people = [
+            {
+                "id": str(p["id"]),
+                "name": f"{p['firstName']} {p['lastName']}",
+                "email": (p.get("email") or "").strip().lower() or None,
+                "team": teams.get(p.get("teamId")),
+                "is_archived": bool(p.get("isArchived")),
+                "role": truth.role(p["id"]),
+                "tags": [t["name"] for t in p.get("tags") or []],
+                "skills": sorted(truth.person_skills(p["id"])),
+            }
+            for p in r["people"]
+        ]
+        self._views = {
+            "people": people,
+            "projects": [
+                {
+                    "id": str(p["id"]),
+                    "name": p["name"],
+                    "client": clients.get(p.get("clientId")),
+                    "is_archived": bool(p.get("isArchived")),
+                    "is_tentative": not p.get("isConfirmed", True),
+                }
+                for p in r["projects"]
+                if not p.get("isTemplate")
+            ],
+            "assignments": [
+                {
+                    "id": str(a["id"]),
+                    "person_id": str(a["personId"]),
+                    "project_id": str(a["projectId"]),
+                    "start_date": a["startDate"],
+                    "end_date": a["endDate"],
+                    "minutes_per_day": a["minutesPerDay"],
+                    "is_placeholder": a["personId"] in placeholders,
+                    "role": roles.get(a.get("roleId")),
+                    "is_billable": a.get("isBillable"),
+                }
+                for a in r["assignments"]
+                if a.get("isActive", True)
+                and not a.get("isTemplate")
+                and not a.get("isNonWorkingDay")
+            ],
+            "working_patterns": [
+                {
+                    "person_id": str(c["personId"]),
+                    "start_date": c["startDate"],
+                    "end_date": c["endDate"],
+                    "minutes_per_day": c["minutesPerDay"],
+                    "minutes_by_weekday": c["rosteredDays"],
+                }
+                for c in r["contracts"]
+            ],
+            "time_off": [
+                {
+                    "person_id": str(t["personId"]),
+                    "start_date": t["startDate"],
+                    "end_date": t["endDate"],
+                    "minutes_per_day": t["minutesPerDay"],
+                    "type": kind,
+                }
+                for kind, rows in (
+                    ("time_off", r["time_offs_leave"]),
+                    ("holiday", r["time_offs_holidays"]),
+                )
+                for t in rows
+            ],
+            "source": [
+                {
+                    "source": "runn",
+                    "as_of": f"{self.world['today']}T06:00:00Z",
+                    "contract_version": 1,
+                }
+            ],  # fmt: skip
+        }
+        self._truth = truth
+        return self._views
 
-            pid = int(params["people_id"]) if params.get("people_id") else None
-            rows = people_report(self.world, params["start_date"], params["end_date"], pid)
-            return 200, {"values": rows, "pagination": dict.fromkeys(
-                ("page", "pageCount", "totalCount", "perPage"))}  # fmt: skip
-        if not segs or segs[0] not in FLOAT_PARAMS:
-            return 404, {"code": "NOT_FOUND", "message": "not found"}
-        resource = segs[0]
-        fields = FLOAT_FIELDS[resource]
-        if len(segs) == 2 and resource in FLOAT_ID:
-            if not INT.match(segs[1]):
-                return 404, {"code": "FLOAT_NOT_FOUND", "message": "not found"}
-            for row in fl[resource]:
-                if row.get(FLOAT_ID[resource]) == int(segs[1]):
-                    return 200, {k: row[k] for k in fields if k in row}
-            return 404, {"code": "FLOAT_NOT_FOUND", "message": "not found"}
-        if len(segs) != 1:
-            return 404, {"code": "NOT_FOUND", "message": "not found"}
-        for name in params:
-            if name not in FLOAT_PARAMS[resource]:
-                return _float_bad(name, resource)
-        if resource in FLOAT_PAIRED and ("start_date" in params) != ("end_date" in params):
-            return _float_bad("end_date", resource)
-        rows = list(fl[resource])
-        start, end = params.get("start_date"), params.get("end_date")
-        if resource == "people":
-            if params.get("email"):
-                rows = [p for p in rows if (p["email"] or "").lower() == params["email"].lower()]
-            if params.get("active"):
-                rows = [p for p in rows if str(p["active"]) == params["active"]]
-            if params.get("department_id"):
-                did = int(params["department_id"])
-                rows = [p for p in rows if (p.get("department") or {}).get("department_id") == did]
-        elif resource in ("tasks", "timeoffs"):
-            if params.get("people_id"):
-                pid = int(params["people_id"])
-                rows = [
-                    t
-                    for t in rows
-                    if t.get("people_id") == pid or pid in (t.get("people_ids") or [])
-                ]
-            if params.get("project_id"):
-                rows = [t for t in rows if t.get("project_id") == int(params["project_id"])]
-            rows = [t for t in rows if _overlaps(t, start, end, "start_date", "end_date")]
-        elif resource == "public-holidays" and start:
-            rows = [
-                {**h, "dates": [x for x in h["dates"] if start <= x <= end]}
-                for h in rows
-                if any(start <= x <= end for x in h["dates"])
-            ]
-        per_page = int(params.get("per-page", "50"))
-        page_no = int(params.get("page", "1"))
-        chunk = rows[(page_no - 1) * per_page : page_no * per_page]
-        pages = max(1, -(-len(rows) // per_page))
-        return 200, {
-            "values": [{k: r[k] for k in fields if k in r} for r in chunk],
-            "pagination": {
-                "page": page_no,
-                "pageCount": pages,
-                "totalCount": len(rows),
-                "perPage": per_page,
-            },
+    def _meta(self, page: dict) -> dict:
+        as_of = f"{self.world['today']}T06:00:00Z"
+        return {**page, "sources": [{"source": "runn", "asOf": as_of, "contractVersion": 1}]}
+
+    def resourcing_relay(self, segs: list[str], params: dict) -> tuple[int, Any]:
+        views = self._resourcing_views()
+        if segs == ["views"]:
+            data = {"runn": {v: sorted(rows[0]) for v, rows in views.items() if rows}}
+            return 200, {"data": data, "meta": self._meta({})}
+        if segs == ["capacity"]:
+            return self._resourcing_capacity(params)
+        if len(segs) == 3 and segs[0] == "legs":
+            if segs[1] != "runn" or segs[2] not in views:
+                return 404, {"code": "RESOURCING_NOT_FOUND", "message": "no such view"}
+            status, body = resourcing_read(views[segs[2]], params)
+            return status, ({**body, "meta": self._meta(body["meta"])} if status == 200 else body)
+        if len(segs) == 1 and segs[0] in views:
+            rows = [{"source": "runn", **row} for row in views[segs[0]]]
+            status, body = resourcing_read(rows, params)
+            return status, ({**body, "meta": self._meta(body["meta"])} if status == 200 else body)
+        return 404, {"code": "RESOURCING_NOT_FOUND", "message": "no such view"}
+
+    def _resourcing_capacity(self, params: dict) -> tuple[int, Any]:
+        if not self.capacity:
+            return 503, {
+                "code": "RESOURCING_CAPACITY_OFF",
+                "message": "Resourcing capacity is not served yet in this environment.",
+            }
+        start, end = params.get("from"), params.get("to")
+        if not (start and end and DATE.match(start) and DATE.match(end)) or end < start:
+            return 400, {"code": "RESOURCING_BAD_QUERY", "message": "from and to are dates"}
+        if (d(end) - d(start)).days + 1 > 190:
+            return 400, {"code": "RESOURCING_BAD_QUERY", "message": "longer than 190 days"}
+        people = self._resourcing_views()["people"]
+        if not any(k.startswith("is_archived") for k in params):
+            params = {**params, "is_archived": "false"}
+        status, body = resourcing_read(people, {**params, "limit": "1000"}, reserved=("from", "to"))
+        if status != 200:
+            return status, body
+        data = [self._capacity_row(p, d(start), d(end)) for p in body["data"]]
+        data.sort(key=lambda row: row["name"])
+        return 200, {"data": data, "meta": self._meta({})}
+
+    def _capacity_row(self, p: dict, start: date, end: date) -> dict:
+        """Resourcing's /v1/capacity row (resourcing-aggregate#21), from the
+        ground truth: the figures, and the detail behind them."""
+        t, pid = self._truth, int(p["id"])
+        load = t.load(pid, start, end)
+        contracted = sum(
+            int((t.contract(pid, day) or {}).get("rosteredDays", {}).get(DAYS[day.weekday()], 0))
+            for day in workdays(start, end)
+        )
+
+        def hours(minutes: float) -> float:
+            return round(minutes / 60, 1)
+
+        worked: set[int] = set()
+        for day in workdays(start, end):
+            minutes = int((t.contract(pid, day) or {}).get("rosteredDays", {}).get(
+                DAYS[day.weekday()], 0))  # fmt: skip
+            if minutes > 0:
+                worked.add(day.weekday())
+        # The working pattern in force at the window's start (else the latest
+        # before its end): hours a day, and part-time judged from it.
+        pattern = t.contract(pid, start) or next(
+            (c for c in sorted(self.runn["contracts"], key=lambda c: c["startDate"], reverse=True)
+             if c["personId"] == pid and c["startDate"] <= end.isoformat()), None)  # fmt: skip
+        by_day = {k: v / 60 for k, v in ((pattern or {}).get("rosteredDays") or {}).items() if v}
+        projects = []
+        for proj in {a["projectId"] for a in t.assignments(pid, start, end)}:
+            pl = t.load(pid, start, end, project=proj)
+            if pl.booked:
+                info = t.projects[proj]
+                projects.append({"projectId": str(proj), "project": info["name"],
+                                 "client": None, "tentative": not info["isConfirmed"],
+                                 "hours": hours(pl.booked)})  # fmt: skip
+        projects.sort(key=lambda x: -x["hours"])
+
+        def in_window(r: dict) -> bool:
+            return r["startDate"] <= end.isoformat() and r["endDate"] >= start.isoformat()
+
+        holiday_rows = sorted(
+            (h for h in self.runn["time_offs_holidays"] if h["personId"] == pid and in_window(h)),
+            key=lambda h: h["startDate"],
+        )
+        holidays = sorted({h["startDate"] for h in holiday_rows})
+        leave = [
+            {"startDate": x["startDate"], "endDate": x["endDate"], "type": "time_off",
+             "hoursPerDay": None if x["minutesPerDay"] is None else hours(x["minutesPerDay"])}
+            for x in sorted(t.leave(pid), key=lambda x: x["startDate"])
+            if in_window(x)
+        ]  # fmt: skip
+        ends = None
+        mine = sorted(
+            (c for c in self.runn["contracts"] if c["personId"] == pid),
+            key=lambda c: c["startDate"],
+        )
+        latest = [c for c in mine if c["startDate"] <= end.isoformat()]
+        if latest and latest[-1]["endDate"]:
+            last_end = latest[-1]["endDate"]
+            later = any(c["startDate"] > last_end for c in mine)
+            if not later and d(last_end) <= end + timedelta(days=30):
+                ends = last_end
+        return {
+            "source": "runn",
+            "name": p["name"],
+            "email": p["email"],
+            "team": p["team"],
+            "role": p["role"],
+            "personId": p["id"],
+            "capacityHours": hours(load.capacity),
+            "allocatedHours": hours(load.booked),
+            "confirmedHours": hours(load.confirmed),
+            "tentativeHours": hours(load.tentative),
+            "availableHours": hours(load.free),
+            "availableIfTentativeDropsHours": hours(load.free_confirmed),
+            "utilizationPercent": round(100 * load.booked / load.capacity)
+            if load.capacity
+            else None,
+            "timeOffHours": hours(contracted - load.capacity),
+            "workingDays": [DAYS[i] for i in sorted(worked)],
+            "hoursByWeekday": by_day,
+            "partTime": bool(by_day) and (len(by_day) < 5 or min(by_day.values()) < 7),
+            "contractEnds": ends,
+            "projects": projects,
+            "holidays": holidays,
+            "holidayDetails": [
+                {"date": h["startDate"], "name": h.get("note")} for h in holiday_rows
+            ],
+            "leave": leave,
         }
 
     # ── UB org ──
