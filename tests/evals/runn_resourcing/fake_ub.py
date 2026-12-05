@@ -556,13 +556,17 @@ class FakeUb:
             return round(minutes / 60, 1)
 
         worked: set[int] = set()
-        short_day = False
         for day in workdays(start, end):
             minutes = int((t.contract(pid, day) or {}).get("rosteredDays", {}).get(
                 DAYS[day.weekday()], 0))  # fmt: skip
             if minutes > 0:
                 worked.add(day.weekday())
-                short_day = short_day or minutes < 420
+        # The working pattern in force at the window's start (else the latest
+        # before its end): hours a day, and part-time judged from it.
+        pattern = t.contract(pid, start) or next(
+            (c for c in sorted(self.runn["contracts"], key=lambda c: c["startDate"], reverse=True)
+             if c["personId"] == pid and c["startDate"] <= end.isoformat()), None)  # fmt: skip
+        by_day = {k: v / 60 for k, v in ((pattern or {}).get("rosteredDays") or {}).items() if v}
         projects = []
         for proj in {a["projectId"] for a in t.assignments(pid, start, end)}:
             pl = t.load(pid, start, end, project=proj)
@@ -576,13 +580,11 @@ class FakeUb:
         def in_window(r: dict) -> bool:
             return r["startDate"] <= end.isoformat() and r["endDate"] >= start.isoformat()
 
-        holidays = sorted(
-            {
-                h["startDate"]
-                for h in self.runn["time_offs_holidays"]
-                if h["personId"] == pid and in_window(h)
-            }
+        holiday_rows = sorted(
+            (h for h in self.runn["time_offs_holidays"] if h["personId"] == pid and in_window(h)),
+            key=lambda h: h["startDate"],
         )
+        holidays = sorted({h["startDate"] for h in holiday_rows})
         leave = [
             {"startDate": x["startDate"], "endDate": x["endDate"], "type": "time_off",
              "hoursPerDay": None if x["minutesPerDay"] is None else hours(x["minutesPerDay"])}
@@ -618,10 +620,14 @@ class FakeUb:
             else None,
             "timeOffHours": hours(contracted - load.capacity),
             "workingDays": [DAYS[i] for i in sorted(worked)],
-            "partTime": short_day or (0 < len(worked) < 5 and (end - start).days >= 6),
+            "hoursByWeekday": by_day,
+            "partTime": bool(by_day) and (len(by_day) < 5 or min(by_day.values()) < 7),
             "contractEnds": ends,
             "projects": projects,
             "holidays": holidays,
+            "holidayDetails": [
+                {"date": h["startDate"], "name": h.get("note")} for h in holiday_rows
+            ],
             "leave": leave,
         }
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -84,24 +84,6 @@ def term_matches(query: str | None, text: str | None) -> bool:
 
 
 # ── wording ───────────────────────────────────────────────────────────────────
-
-
-def spans(days: Iterable[date]) -> list[str]:
-    """[Nov 23, Nov 24, Nov 25] → ["2026-11-23..2026-11-25"]."""
-    out: list[str] = []
-    run: list[date] = []
-    for day in sorted(set(days)):
-        if run and (day - run[-1]).days > 1:
-            out.append(_span(run))
-            run = []
-        run.append(day)
-    if run:
-        out.append(_span(run))
-    return out
-
-
-def _span(run: list[date]) -> str:
-    return run[0].isoformat() if len(run) == 1 else f"{run[0]}..{run[-1]}"
 
 
 def day_names(on: list[int]) -> str:

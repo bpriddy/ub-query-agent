@@ -474,6 +474,8 @@ async def test_rows_carry_tentative_projects_leave_holidays_and_contract_end(rel
         _cap(
             "1", "Priya Nair", "priya@anomaly.com", 24, 16, tentative=8,
             workingDays=["monday", "tuesday", "wednesday", "thursday"], contractEnds="2026-11-25",
+            hoursByWeekday={"monday": 8, "tuesday": 8, "wednesday": 8, "thursday": 8},
+            partTime=True,
             projects=[
                 {"projectId": "20", "project": "Solace Pitch", "client": "Solace",
                  "tentative": True, "hours": 8},
@@ -481,6 +483,8 @@ async def test_rows_carry_tentative_projects_leave_holidays_and_contract_end(rel
                  "hours": 8},
             ],
             holidays=["2026-11-26", "2026-11-27"],
+            holidayDetails=[{"date": "2026-11-26", "name": "Thanksgiving Day"},
+                            {"date": "2026-11-27", "name": None}],
             leave=[{"startDate": "2026-11-20", "endDate": "2026-11-23", "type": "time_off",
                     "hoursPerDay": None},
                    {"startDate": "2026-11-24", "endDate": "2026-11-24", "type": "sabbatical",
@@ -505,11 +509,11 @@ async def test_rows_carry_tentative_projects_leave_holidays_and_contract_end(rel
         priya["available_if_tentative_drops_h"],
     ) == (8, 8, 16)
     assert priya["projects"] == "Solace Pitch (TENTATIVE) 8h; Vela 8h"
-    assert priya["works"] == "Mon-Thu"
-    assert priya["holidays"] == "2026-11-26..2026-11-27"
+    assert priya["works"] == "Mon-Thu 8h"
+    assert priya["holidays"] == "2026-11-26 Thanksgiving Day; 2026-11-27 holiday"
     assert priya["leave"] == "2026-11-20..2026-11-23; 2026-11-24 sabbatical (4h/day)"
     assert priya["contract_ends"] == "2026-11-25"
-    # A Mon-Thu week is part-time even over a Mon-Fri window.
+    # Resourcing's partTime, as it comes.
     assert {"part_time", "contract_ends_in_window"} <= set(priya["flags"].split(", "))
     assert "on_leave_whole_window" in rows["Theo Grant"]["flags"]
     assert set(rows["Sam Rivera"]["flags"].split(", ")) == {"over_capacity", "part_time"}
@@ -521,9 +525,11 @@ async def test_rows_carry_tentative_projects_leave_holidays_and_contract_end(rel
     assert lists["on_leave"].startswith("Priya Nair (2026-11-20..2026-11-23")
     assert "Theo Grant (2026-11-16..2026-12-04)" in lists["on_leave"]
     assert result["public_holidays"] == [
-        {"date": "2026-11-26", "people": 2},
-        {"date": "2026-11-27", "people": 1},
+        {"date": "2026-11-26", "name": "Thanksgiving Day", "people": 2},
+        {"date": "2026-11-27", "name": None, "people": 1},
     ]
+    # Without hoursByWeekday (an older row), works is the days alone.
+    assert rows["Theo Grant"]["works"] == "Mon-Fri"
     totals = result["totals"][0]
     assert (totals["confirmed_h"], totals["tentative_h"]) == (56.0, 8.0)
     assert totals["available_if_tentative_drops_h"] == 16.0

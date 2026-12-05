@@ -22,8 +22,9 @@ remaining exposures) lives in internal notes instead of this public log.
   resourcing's `/v1/capacity` (resourcing-aggregate#21): `confirmed_h`,
   `tentative_h` and `available_if_tentative_drops_h` in each row and in the
   totals (with `confirmed_pct`); `projects` (hours per project, largest
-  first, tentative marked); `leave`, `holidays` (and the window's
-  `public_holidays`), `works` (working days, "Mon-Thu"), `contract_ends`, and
+  first, tentative marked); `leave`, `holidays` with their names (and the
+  window's `public_holidays`), `works` ("Mon-Thu 8h", from
+  `hoursByWeekday`), `contract_ends`, resourcing's `partTime`, and
   the old flags (`part_time`, `on_leave_whole_window`,
   `contract_ends_in_window`, …) and lists (`on_leave`, `part_time`, …).
   Windows run to 190 days, and the prompt's default window is six months

@@ -257,10 +257,12 @@ async def test_capacity_rows_carry_the_old_runn_detail(fake):
     week = await resourcing_capacity("2026-11-23", "2026-11-27", office="LA")
     rows = {r["person"]: r for r in week["people"]}
     # Thanksgiving and the day after, as dates; and the week's own holidays.
-    assert rows["Marcus Bell"]["holidays"] == "2026-11-26..2026-11-27"
+    assert rows["Marcus Bell"]["holidays"].startswith("2026-11-26 Thanksgiving Day; 2026-11-27 ")
     assert {h["date"] for h in week["public_holidays"]} == {"2026-11-26", "2026-11-27"}
-    # Sofia Reyes works Mon-Thu: part-time, said in words.
-    assert rows["Sofia Reyes"]["works"] == "Mon-Thu"
+    assert all(h["name"] for h in week["public_holidays"])
+    assert rows["Marcus Bell"]["works"] == "Mon-Fri 8h"
+    # Sofia Reyes works Mon-Thu: part-time over a Mon-Fri window, said in words.
+    assert rows["Sofia Reyes"]["works"] == "Mon-Thu 8h"
     assert "part_time" in rows["Sofia Reyes"]["flags"]
     assert "Sofia Reyes" in week["lists"][0]["part_time"]
     # Priya Nair is on tentative work only: free if it falls through.

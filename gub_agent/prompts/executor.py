@@ -498,9 +498,9 @@ How to answer:
 - "Underbooked", "has capacity", "mostly free": say the threshold you used
   (for example "under 50% utilized"), and keep to it.
 - State the window: its dates, how many working days it has, and any public
-  holidays in it (`public_holidays`, and each row's `holidays`): they are
+  holidays in it, by name (`public_holidays`, and each row's `holidays`): they are
   already out of capacity (`time_off_h`), and they explain it. A part-timer's
-  working days (`works`: "Mon-Thu") matter the same way: say them when they
+  working days (`works`: "Mon-Thu 8h") matter the same way: say them when they
   change the answer.
 - Tentative work is not confirmed work. Report it separately ("booked 24 h,
   all on the tentative Solace pitch": `tentative_h`, and the project marked

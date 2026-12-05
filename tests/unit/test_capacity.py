@@ -10,7 +10,7 @@ from datetime import date
 
 import pytest
 
-from gub_agent.tools.capacity import Directory, day_names, spans, term_matches, working_days
+from gub_agent.tools.capacity import Directory, day_names, term_matches, working_days
 
 MONDAY = date(2026, 11, 23)
 
@@ -69,10 +69,8 @@ def test_working_days_in_words():
     assert working_days(_week(480, 240), MONDAY) == "Mon 8h, Tue 4h"
 
 
-def test_weekdays_and_dates_in_words():
+def test_weekdays_in_words():
     assert day_names([0, 1, 2, 3, 4]) == "Mon-Fri"
     assert day_names([3, 0, 1, 2]) == "Mon-Thu"
     assert day_names([0, 2]) == "Mon,Wed"
     assert day_names([]) == "no working days"
-    days = [date(2026, 11, 26), date(2026, 11, 27), date(2026, 12, 25), date(2026, 11, 26)]
-    assert spans(days) == ["2026-11-26..2026-11-27", "2026-12-25"]

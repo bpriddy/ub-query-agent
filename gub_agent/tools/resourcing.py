@@ -44,7 +44,6 @@ from .capacity import (
     is_error,
     normalize,
     resolve_office,
-    spans,
     staff_where,
     term_matches,
     to_date,
@@ -591,6 +590,19 @@ def _projects_text(projects: Any) -> str:
     )
 
 
+def _holidays(c: dict) -> list[tuple[str, str | None]]:
+    """A row's public holidays in the window, (date, name), by date: names
+    from `holidayDetails` where the leg has them, else the bare `holidays`."""
+    named: dict[str, str | None] = {}
+    for h in c.get("holidayDetails") or []:
+        if isinstance(h, dict) and to_date(h.get("date")):
+            named[str(h["date"])[:10]] = h.get("name") or None
+    for h in c.get("holidays") or []:
+        if to_date(h):
+            named.setdefault(str(h)[:10], None)
+    return sorted(named.items())
+
+
 def _capacity_row(c: dict, s: date, e: date) -> dict[str, Any]:
     """One person's capacity row: flat scalars only (the evidence index keeps
     a row's scalar fields and nothing nested, and the answer is cited
@@ -610,18 +622,22 @@ def _capacity_row(c: dict, s: date, e: date) -> dict[str, Any]:
         "time_off_h": _hours(c.get("timeOffHours")),
         "source": c.get("source"),
     }
+    by_day = c.get("hoursByWeekday")
     worked = c.get("workingDays")
-    on = [WEEKDAYS.index(d) for d in worked if d in WEEKDAYS] if isinstance(worked, list) else []
-    if isinstance(worked, list):
-        row["works"] = day_names(on)
+    if isinstance(by_day, dict) and by_day:
+        # "Mon-Thu 8h", as the old Runn rows said it.
+        row["works"] = working_days(lambda d: 60 * _hours(by_day.get(WEEKDAYS[d.weekday()])), s)
+    elif isinstance(worked, list):
+        row["works"] = day_names([WEEKDAYS.index(d) for d in worked if d in WEEKDAYS])
     if c.get("team"):
         row["team"] = c.get("team")
     leave = _leave_text(c.get("leave"))
     if leave:
         row["leave"] = leave
-    holidays = [d for d in (to_date(h) for h in c.get("holidays") or []) if d]
+    holidays = _holidays(c)
     if holidays:
-        row["holidays"] = ", ".join(spans(holidays))
+        # "2026-11-26 Thanksgiving Day; 2026-11-27 holiday", as the old rows had it.
+        row["holidays"] = "; ".join(f"{d} {n or 'holiday'}" for d, n in holidays)
     ends = to_date(c.get("contractEnds"))
     if ends:
         row["contract_ends"] = ends.isoformat()
@@ -639,10 +655,7 @@ def _capacity_row(c: dict, s: date, e: date) -> dict[str, Any]:
             flags.append("off_whole_window")
         else:
             flags.append("not_working_in_window")
-    # Resourcing counts a short week as part-time only over a window of 7 days
-    # or more; a Mon-Fri window shows the same short week, so it counts here.
-    whole_week = (e - s).days >= 6 or (s.weekday() == 0 and (e - s).days >= 4)
-    if c.get("partTime") or (whole_week and 0 < len([i for i in on if i < 5]) < 5):
+    if c.get("partTime"):
         flags.append("part_time")
     if ends and s <= ends < e:
         flags.append("contract_ends_in_window")
@@ -921,11 +934,15 @@ async def resourcing_capacity(
         return round(sum(r[field] for r in rows), 1)
 
     cap_sum, alloc_sum, conf_sum = total("capacity_h"), total("allocated_h"), total("confirmed_h")
-    holidays: dict[str, int] = {}
+    # Each holiday date once: its name where any row has one, and how many
+    # of the people listed it falls on.
+    holidays: dict[str, list] = {}
     for c in capacity.rows:
         if (str(c.get("source") or ""), str(c.get("personId") or "")) in seen:
-            for h in c.get("holidays") or []:
-                holidays[str(h)] = holidays.get(str(h), 0) + 1
+            for d, name in _holidays(c):
+                entry = holidays.setdefault(d, [None, 0])
+                entry[0] = entry[0] or name
+                entry[1] += 1
 
     def flagged(flag: str):
         return lambda r: flag in r.get("flags", "")
@@ -936,7 +953,9 @@ async def resourcing_capacity(
         "days": days,
         "weekdays": sum(1 for i in range(days) if (s + timedelta(days=i)).weekday() < 5),
         # Already out of capacity; listed because they explain it.
-        "public_holidays": [{"date": d, "people": n} for d, n in sorted(holidays.items())],
+        "public_holidays": [
+            {"date": d, "name": name, "people": n} for d, (name, n) in sorted(holidays.items())
+        ],
         "filters": shown_filters,
         # A one-row list, so the totals are a citable evidence row.
         "totals": [
