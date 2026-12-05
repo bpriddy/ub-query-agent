@@ -180,6 +180,9 @@ def _resourcing_match(value: Any, op: str, arg: str) -> bool:
         return (value is None) == (arg == "true")
     if value is None:
         return False
+    if isinstance(value, list):
+        # A list column (text[]): `.contains` matches any element.
+        return op == "contains" and any(arg.lower() in str(v).lower() for v in value)
     text = str(value).lower()
     if op == "eq":
         return text == arg.lower()

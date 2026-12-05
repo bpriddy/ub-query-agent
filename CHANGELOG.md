@@ -16,6 +16,31 @@ remaining exposures) lives in internal notes instead of this public log.
 
 ## [Unreleased]
 
+### Changed (2026-12-04) — resourcing tools match the old Runn tools; Float tools removed (#117)
+
+- **`resourcing_capacity` carries what `runn_capacity` gave**, from
+  resourcing's `/v1/capacity` (resourcing-aggregate#21): `confirmed_h`,
+  `tentative_h` and `available_if_tentative_drops_h` in each row and in the
+  totals (with `confirmed_pct`); `projects` (hours per project, largest
+  first, tentative marked); `leave`, `holidays` (and the window's
+  `public_holidays`), `works` (working days, "Mon-Thu"), `contract_ends`, and
+  the old flags (`part_time`, `on_leave_whole_window`,
+  `contract_ends_in_window`, …) and lists (`on_leave`, `part_time`, …).
+  Windows run to 190 days, and the prompt's default window is six months
+  again.
+- **`skill`** is back: `skills.contains` on the planners' people
+  (runn-resourcing-dashboard#13), stemmed as role is.
+- **Role falls back to the UB job title**: a person whose planner role
+  doesn't match but whose UB title does (joined by email, then unique name)
+  is included, marked `role_from: "ub_title"`. With an office, the office's
+  staff list is reused; without one, one `/org/query` on the title.
+- **Float tools removed** (`float_allocations`, `float_availability`,
+  `float_capacity`, `tools/float.py`, `FLOAT_SOURCE`, the Float prompt and
+  the eval's Float run): Float reaches `/ask` through resourcing as a leg
+  (rows with `source: "float"`), and UB removes `/relay/float`
+  (gcp-universal-backend#303). `capacity.py` keeps only UB's side and the
+  shared wording helpers.
+
 ### Changed (2026-11-24) — staffing from resourcing, not the Runn relay (#117)
 
 - **`resourcing_allocations(person_email?, project_name?, start_date?,

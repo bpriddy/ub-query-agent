@@ -90,7 +90,6 @@ from .config import (
     ASK_CONTRACT,
     CRITIC_PARALLEL,
     EAGER_ADK_IMPORTS,
-    FLOAT_SOURCE,
     build_model,
     build_thinking_planner,
 )
@@ -98,7 +97,6 @@ from .instruction_utils import with_current_date
 from .models import bind_model_call
 from .prompts import (
     EXECUTOR_INSTRUCTION,
-    FLOAT_GUIDANCE,
     RESOURCING_GUIDANCE,
     TENANT_EXECUTOR_INSTRUCTION,
 )
@@ -110,11 +108,7 @@ from .sandbox import (
 )
 from .tenant import tenant_instruction
 from .tools import ALL_TOOLS
-from .tools.float import FLOAT_TOOLS
 from .tools.resourcing import RESOURCING_TOOLS
-
-# Float joins resourcing only on an /ask engine that turns it on (config.FLOAT_SOURCE).
-FLOAT_ON = ASK_CONTRACT and FLOAT_SOURCE
 
 
 def _before_agent(callback_context):
@@ -206,11 +200,7 @@ executor_agent = Agent(
     # text unchanged (gub_agent/tenant.py).
     instruction=tenant_instruction(
         sandbox_instruction(
-            with_current_date(
-                EXECUTOR_INSTRUCTION
-                + (RESOURCING_GUIDANCE if ASK_CONTRACT else "")
-                + (FLOAT_GUIDANCE if FLOAT_ON else "")
-            ),
+            with_current_date(EXECUTOR_INSTRUCTION + (RESOURCING_GUIDANCE if ASK_CONTRACT else "")),
             role="executor",
         ),
         # A tenant turn swaps the agency-wide persona and capability text for
@@ -226,12 +216,9 @@ executor_agent = Agent(
     # (EXECUTOR_THINKING_LEVEL, so the sandbox provenance can't drift from what
     # actually runs; a sandbox run overrides it per call in _before_model.)
     planner=build_thinking_planner(EXECUTOR_THINKING_LEVEL),
-    # Resourcing (Runn today) is a source only on the /ask engine
+    # Resourcing (Runn and Float) is a source only on the /ask engine
     # (config.ASK_CONTRACT); every other engine is offered exactly today's tools.
-    # Float is offered only where FLOAT_SOURCE is on too.
-    tools=ALL_TOOLS
-    + (RESOURCING_TOOLS if ASK_CONTRACT else [])
-    + (FLOAT_TOOLS if FLOAT_ON else []),
+    tools=ALL_TOOLS + (RESOURCING_TOOLS if ASK_CONTRACT else []),
     # Reset the per-pass round + tool budgets at the start of each executor pass
     # (so critic-requested retries aren't born over budget). See _before_agent.
     before_agent_callback=_before_agent,

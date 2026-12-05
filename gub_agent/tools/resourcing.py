@@ -4,10 +4,11 @@ resourcing.py — staffing and capacity for `/ask`, from resourcing (gub-agent#1
 Tools:
   resourcing_allocations  — who is on what, over which dates, for how many
                             hours a day, from the planners' assignments
-  resourcing_capacity     — each person's capacity, allocated and available
-                            hours over a window, by office, role, team or person
+  resourcing_capacity     — each person's capacity, confirmed, tentative and
+                            available hours over a window, by office, role,
+                            skill, team or person
 
-Resourcing (UB D45) blends each planner's "leg" (Runn today) into curated
+Resourcing (UB D45) blends each planner's "leg" (Runn and Float) into curated
 views and computes capacity. It is read through UB's relay
 (`/relay/resourcing/*`, gcp-universal-backend#301), as the user, so the
 "Resourcing reader" grant (`resourcing_reader`) is checked in UB and nowhere
@@ -17,9 +18,9 @@ contractVersion}], limit, offset, nextOffset}}`, and takes filters as
 only, each parameter at most once.
 
 These tools do the joins in code (assignments + projects + people; UB's
-staff directory for office, which no planner leg holds) so the model spends
-one round per staffing question. They never compute capacity: resourcing
-does, and its figures are quoted as they come.
+staff directory for office and job title, which no planner leg holds) so the
+model spends one round per staffing question. They never compute capacity:
+resourcing does, and its figures are quoted as they come.
 
 Offered only on the `/ask` engine (`config.ASK_CONTRACT`).
 
@@ -30,18 +31,22 @@ failed rather than failing the answer.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from ._client import gub_get
 from .capacity import (
     MAX_ROWS,
     WEEKDAYS,
-    Person,
+    UbError,
     bounded,
+    day_names,
     is_error,
     normalize,
     resolve_office,
+    spans,
+    staff_where,
+    term_matches,
     to_date,
     ub_directory,
     working_days,
@@ -56,7 +61,7 @@ MAX_ALLOCATIONS = 150
 MAX_PROJECT_MATCHES = 5
 MAX_NO_RECORD = 25
 #: Resourcing computes capacity over at most this many days.
-MAX_CAPACITY_DAYS = 100
+MAX_CAPACITY_DAYS = 190
 #: The relay refuses a parameter value longer than 1000 characters, so a long
 #: `.in` list is split over several calls.
 MAX_IN_CHARS = 900
@@ -268,9 +273,9 @@ async def resourcing_allocations(
     tool_context: Any = None,
 ) -> dict:
     """
-    Look up staffing allocations in resourcing (the resource planners, Runn
-    today): who is assigned to which project, over which dates, for how many
-    hours a day, and whether that work is confirmed or tentative.
+    Look up staffing allocations in resourcing (the resource planners: Runn
+    and Float): who is assigned to which project, over which dates, for how
+    many hours a day, and whether that work is confirmed or tentative.
 
     Use this for who is staffed on a project, what a person is on, or every
     booking in a date range. Give a person's email (from UB's staff records),
@@ -494,9 +499,7 @@ async def resourcing_allocations(
         if placeholder:
             row["placeholder"] = True
         elif pk in patterns:
-            row["works"] = working_days(
-                Person(key=None, name="", email=None, pattern=_pattern(patterns[pk])), around
-            )
+            row["works"] = working_days(_pattern(patterns[pk]), around)
         allocations.append(row)
 
     out: dict[str, Any] = {"count": len(rows), "allocations": allocations}
@@ -546,61 +549,184 @@ def _hours(value: Any) -> float:
     return float(value) if isinstance(value, (int, float)) else 0.0
 
 
+def _has(stem: str, text: Any) -> bool:
+    """Resourcing's `.contains`, in code: case-insensitive substring."""
+    return bool(stem) and isinstance(text, str) and stem.lower() in text.lower()
+
+
+def _title_matches(role: str, title: Any) -> bool:
+    """Does a UB job title answer to the role asked for? The same stem the
+    planner's role is filtered on, or the old tool's word-by-word match."""
+    return _has(_stem(role), title) or term_matches(role, title)
+
+
+def _leave_text(leave: Any) -> str:
+    """Resourcing's leave spans in words: "2026-12-21..2027-01-04;
+    2026-11-23 sabbatical (4h/day)". Rostered days off are not leave."""
+    parts = []
+    for t in leave if isinstance(leave, list) else []:
+        if not isinstance(t, dict) or t.get("type") == "rostered_off":
+            continue
+        s, e = t.get("startDate"), t.get("endDate")
+        text = str(s) if not e or e == s else f"{s}..{e}"
+        if t.get("type") and t["type"] != "time_off":
+            text += f" {t['type']}"
+        per_day = t.get("hoursPerDay")
+        if isinstance(per_day, (int, float)):
+            text += f" ({per_day:g}h/day)"
+        parts.append(text)
+    return "; ".join(parts)
+
+
+def _projects_text(projects: Any) -> str:
+    """Hours per project, largest first, tentative work marked, as the old
+    Runn rows had them: "Vela Motors - EV Launch 16h; Solace Pitch (TENTATIVE) 8h"."""
+    rows = [p for p in projects if isinstance(p, dict)] if isinstance(projects, list) else []
+    rows.sort(key=lambda p: -_hours(p.get("hours")))
+    return "; ".join(
+        f"{p.get('project') or 'unnamed project'}{' (TENTATIVE)' if p.get('tentative') else ''} "
+        f"{_hours(p.get('hours')):g}h"
+        for p in rows
+        if _hours(p.get("hours")) > 0
+    )
+
+
+def _capacity_row(c: dict, s: date, e: date) -> dict[str, Any]:
+    """One person's capacity row: flat scalars only (the evidence index keeps
+    a row's scalar fields and nothing nested, and the answer is cited
+    against it)."""
+    cap, alloc = _hours(c.get("capacityHours")), _hours(c.get("allocatedHours"))
+    row: dict[str, Any] = {
+        "person": c.get("name"),
+        "email": c.get("email"),
+        "role": c.get("role"),
+        "capacity_h": cap,
+        "allocated_h": alloc,
+        "confirmed_h": _hours(c.get("confirmedHours")),
+        "tentative_h": _hours(c.get("tentativeHours")),
+        "available_h": _hours(c.get("availableHours")),
+        "available_if_tentative_drops_h": _hours(c.get("availableIfTentativeDropsHours")),
+        "utilization_pct": c.get("utilizationPercent"),
+        "time_off_h": _hours(c.get("timeOffHours")),
+        "source": c.get("source"),
+    }
+    worked = c.get("workingDays")
+    on = [WEEKDAYS.index(d) for d in worked if d in WEEKDAYS] if isinstance(worked, list) else []
+    if isinstance(worked, list):
+        row["works"] = day_names(on)
+    if c.get("team"):
+        row["team"] = c.get("team")
+    leave = _leave_text(c.get("leave"))
+    if leave:
+        row["leave"] = leave
+    holidays = [d for d in (to_date(h) for h in c.get("holidays") or []) if d]
+    if holidays:
+        row["holidays"] = ", ".join(spans(holidays))
+    ends = to_date(c.get("contractEnds"))
+    if ends:
+        row["contract_ends"] = ends.isoformat()
+    projects = _projects_text(c.get("projects"))
+    if projects:
+        row["projects"] = projects
+
+    flags = []
+    if cap > 0 and alloc > cap:
+        flags.append("over_capacity")
+    if cap == 0:
+        if leave:
+            flags.append("on_leave_whole_window")
+        elif _hours(c.get("timeOffHours")) > 0:
+            flags.append("off_whole_window")
+        else:
+            flags.append("not_working_in_window")
+    # Resourcing counts a short week as part-time only over a window of 7 days
+    # or more; a Mon-Fri window shows the same short week, so it counts here.
+    whole_week = (e - s).days >= 6 or (s.weekday() == 0 and (e - s).days >= 4)
+    if c.get("partTime") or (whole_week and 0 < len([i for i in on if i < 5]) < 5):
+        flags.append("part_time")
+    if ends and s <= ends < e:
+        flags.append("contract_ends_in_window")
+    elif ends and ends >= e:
+        flags.append("contract_ends_soon_after_window")
+    if flags:
+        row["flags"] = ", ".join(flags)
+    return row
+
+
+def _names(rows: list[dict], keep: Any, label: Any = None) -> str:
+    return (
+        ", ".join(
+            f"{r['person']} ({label(r)})" if label else str(r["person"]) for r in rows if keep(r)
+        )
+        or "nobody"
+    )
+
+
 async def resourcing_capacity(
     start: str,
     end: str,
     office: str | None = None,
     role: str | None = None,
+    skill: str | None = None,
     team: str | None = None,
     person: str | None = None,
     tool_context: Any = None,
 ) -> dict:
     """
     How much time people have over a date range, from resourcing (the
-    resource planners, Runn today), which computes it: each person's capacity
-    (their working pattern, less time off and holidays), allocated hours
-    (assignments on days they work; confirmed and tentative together),
-    available hours and utilization, with totals.
+    resource planners: Runn and Float), which computes it: each person's
+    capacity (their working pattern, less leave and public holidays), their
+    confirmed and tentative hours, available hours (and available if the
+    tentative work fell through), utilization, with totals.
 
     Use this for: who is free or available, who has capacity, who is over
-    capacity or underbooked, how booked or utilized a team or office is, who
-    is off in a period, and who could cover for someone. One call covers
-    everyone; filter by office, role, team or person as the question says.
-    There is no skill filter: planners hold almost no skills. Use the role,
-    or `resourcing_allocations` for what people are on.
+    capacity or underbooked, who is on the bench, how booked or utilized a
+    team or office is, who is part-time, who is off or on leave in a period,
+    whose contract ends, and who could cover for someone. One call covers
+    everyone; filter by office, role, skill, team or person as the question
+    says.
 
     Examples:
     - "who's free for art direction in LA next week?" → start="2026-11-23",
       end="2026-11-27", office="LA", role="art director"
     - "how booked is the strategy team in Q1?" → start="2027-01-01",
       end="2027-03-31", role="strategist"
+    - "who has motion design skills and is free next week?" →
+      skill="motion design", start/end the week
 
     Args:
         start: First day of the window (YYYY-MM-DD)
-        end: Last day of the window (YYYY-MM-DD), at most 100 days on
+        end: Last day of the window (YYYY-MM-DD), at most 190 days on
         office: A UB office as the user said it ("LA", "New York", "London").
             Planners hold no office: it comes from UB's staff directory,
             joined on email, then on name
-        role: A job role as the user said it ("art director", "strategy"),
-            matched against the person's current role
+        role: A job role as the user said it ("art director", "strategy"):
+            the person's planner role, or failing that their UB job title
+        skill: A planner skill ("motion design")
         team: A planner team ("Design")
         person: One person, by work email or name, for a question about them
             alone ("is Isaac overbooked before Christmas?")
 
     Returns:
-        dict with 'start', 'end', 'days', 'filters', 'totals' (one row:
-        people, capacity_h, allocated_h, available_h, time_off_h,
-        utilization_pct, over_capacity count), 'lists' (over_capacity,
-        nothing_booked, no_capacity: every name, whole), 'people', one row
-        each, most available first (capacity_h, allocated_h, available_h,
-        utilization_pct, time_off_h, team, flags), and 'sources', each
-        planner with its 'as_of' (when resourcing last read it): cite it.
-        Tentative work is counted as allocated, not split out. With an
-        office, 'no_record' lists UB staff there with no planner record (they
-        are NOT free) and 'warnings' says who could not be placed in an
-        office. An 'error' dict when resourcing or UB can't be read, with its
-        'code' (RESOURCING_CAPACITY_OFF: resourcing does not serve capacity
-        yet).
+        dict with 'start', 'end', 'days', 'weekdays' (Mon-Fri days in the
+        window), 'public_holidays' in it, 'filters', 'totals' (one row:
+        people, capacity_h, allocated_h, confirmed_h, tentative_h,
+        available_h, available_if_tentative_drops_h, time_off_h,
+        utilization_pct, confirmed_pct, over_capacity count), 'lists'
+        (on_leave, over_capacity, nothing_booked, part_time, no_capacity,
+        contract_ends: every name, whole) and 'people', one row each, most
+        available first: capacity_h, allocated_h, confirmed_h, tentative_h,
+        available_h, available_if_tentative_drops_h, utilization_pct,
+        time_off_h, works (their working days), leave, holidays,
+        contract_ends, projects (hours each, tentative marked), team, role,
+        role_from "ub_title" when only the UB job title matched the role, and
+        flags (over_capacity, part_time, on_leave_whole_window,
+        contract_ends_in_window, ...); and 'sources', each planner with its
+        'as_of' (when resourcing last read it): cite it. 'no_record' lists UB
+        staff in scope with no planner record (they are NOT free).
+        'warnings' says who was matched by name or could not be placed. An
+        'error' dict when resourcing or UB can't be read, with its 'code'
+        (RESOURCING_CAPACITY_OFF: resourcing does not serve capacity yet).
     """
     s, e = to_date(start), to_date(end)
     if not s or not e or len(start) != 10 or len(end) != 10:
@@ -620,15 +746,20 @@ async def resourcing_capacity(
     if err is not None:
         return err
 
-    # People filters, the same for the people view and for capacity.
+    # People filters the relay applies, the same for the people view and for
+    # capacity. Role is matched in code when it can fall back to UB's job
+    # title, so it is a relay filter only when nothing else needs the roster.
     people_filter: dict[str, str] = {}
     shown_filters: dict[str, str] = {}
-    if role:
-        people_filter["role.contains"] = _stem(role)
-        shown_filters["role"] = f"role contains {_stem(role)!r}"
+    role_stem = _stem(role) if role else ""
     if team:
         people_filter["team.contains"] = _stem(team)
         shown_filters["team"] = f"team contains {_stem(team)!r}"
+    if skill:
+        people_filter["skills.contains"] = _stem(skill)
+        shown_filters["skill"] = f"skills contain {_stem(skill)!r}"
+    if role:
+        shown_filters["role"] = f"role contains {role_stem!r}, or the UB job title matches"
     if office_rec is not None:
         shown_filters["office"] = office_rec.get("name")
 
@@ -636,8 +767,11 @@ async def resourcing_capacity(
     reads: list[_Read] = []
     path = f"{RELAY}/capacity"
     window = {"from": s.isoformat(), "to": e.isoformat()}
-    match_how: dict[KeyT, str] = {}
     no_record: list[dict] = []
+    # Per person: how they were matched to UB staff, and whether only their
+    # UB title (not the planner's role) answered to the role.
+    match_how: dict[KeyT, str] = {}
+    by_title: set[KeyT] = set()
 
     if person:
         found, how = await _find_people(person, tool_context, **people_filter)
@@ -655,45 +789,78 @@ async def resourcing_capacity(
         if how == "name" and "@" in person:
             warnings.append(f"Matched {person} by the name it spells; the planner's email differs.")
         shown_filters["person"] = person
-        wanted_keys: set[KeyT] | None = {_key(p) for p in found.rows}
+        candidates: list[dict] | None = found.rows
     else:
-        wanted_keys = None
+        candidates = None
 
-    if office_rec is not None:
-        directory = await ub_directory(tool_context, office_rec)
-        if is_error(directory):
-            return directory
-        if directory.truncated:
-            warnings.append("UB's staff list was cut short; some of the office may be missing.")
-        people = await _get(f"{RELAY}/people", tool_context, is_archived="false", **people_filter)
-        if is_error(people):
-            return _with_hint(people)
-        reads.append(people)
+    # Who is in scope is worked out here, from the roster, when an office or
+    # a role needs UB's staff; else the relay filters capacity itself.
+    wanted_keys: set[KeyT] | None = None
+    if office_rec is not None or role:
+        staff: list[dict] = []
+        if office_rec is not None:
+            directory = await ub_directory(tool_context, office_rec)
+            if is_error(directory):
+                return directory
+            if directory.truncated:
+                warnings.append("UB's staff list was cut short; some of the office may be missing.")
+            staff = directory.staff
+        else:
+            # Everyone whose UB title answers to the role: a role the planner
+            # holds differently (or not at all) still finds them.
+            try:
+                staff, cut = await staff_where({"title": {"like": f"%{role_stem}%"}}, tool_context)
+                if cut:
+                    warnings.append("UB's staff list was cut short; job titles may be missing.")
+            except UbError:
+                warnings.append(
+                    "UB's job titles could not be read; matched on the planner's role only."
+                )
+        if candidates is None:
+            roster = await _get(
+                f"{RELAY}/people", tool_context, is_archived="false", **people_filter
+            )
+            if is_error(roster):
+                return _with_hint(roster)
+            reads.append(roster)
+            if roster.cut:
+                warnings.append("The planner's people list was cut short; answers may be short.")
+            candidates = roster.rows
+
         staff_by_email = {
-            (st.get("email") or "").strip().lower(): st for st in directory.staff if st.get("email")
+            (st.get("email") or "").strip().lower(): st for st in staff if st.get("email")
         }
         staff_by_name: dict[str, list[dict]] = {}
-        for st in directory.staff:
+        for st in staff:
             staff_by_name.setdefault(normalize(st.get("fullName")), []).append(st)
         matched_staff: set[Any] = set()
         no_email_unplaced = 0
         name_matched: list[str] = []
-        for p in people.rows:
+        wanted_keys = set()
+        for p in candidates:
             k = _key(p)
-            if wanted_keys is not None and k not in wanted_keys:
-                continue
             st = staff_by_email.get((p.get("email") or "").strip().lower())
+            how = "ub_email"
+            if st is None:
+                same = staff_by_name.get(normalize(p.get("name")), [])
+                st, how = (same[0], "ub_name_match") if len(same) == 1 else (None, "")
             if st is not None:
-                match_how[k] = "ub_email"
                 matched_staff.add(st.get("id"))
+            if office_rec is not None and st is None:
+                if not p.get("email"):
+                    no_email_unplaced += 1
                 continue
-            same = staff_by_name.get(normalize(p.get("name")), [])
-            if len(same) == 1:
-                match_how[k] = "ub_name_match"
-                matched_staff.add(same[0].get("id"))
-                name_matched.append(p.get("name") or "")
-            elif not p.get("email"):
-                no_email_unplaced += 1
+            if role and not _has(role_stem, p.get("role")):
+                if st is None or not _title_matches(role, st.get("title")):
+                    continue
+                by_title.add(k)
+            wanted_keys.add(k)
+            # A name match is said where it decided something: the office, or
+            # a role found on the UB title.
+            if st is not None and (office_rec is not None or k in by_title):
+                match_how[k] = how
+                if how == "ub_name_match":
+                    name_matched.append(p.get("name") or "")
         if name_matched:
             warnings.append(
                 "Matched to UB by name, not email (no email in the planner, or a different "
@@ -705,34 +872,29 @@ async def resourcing_capacity(
                 f"UB's {office_rec.get('name')} staff, so they could not be matched to an office "
                 "and are left out; some may work there."
             )
-        if people.cut:
-            warnings.append("The planner's people list was cut short; the office may be short.")
-        if not role and not team and not person:
-            for st in directory.staff:
-                if st.get("id") not in matched_staff:
-                    no_record.append(
-                        {"person": st.get("fullName"), "email": st.get("email"),
-                         "title": st.get("title"), "office": st.get("officeName")}
-                    )  # fmt: skip
-        wanted_keys = set(match_how)
-        if not wanted_keys:
-            capacity = _Read()
-        else:
-            capacity = await _get_in(
-                path,
-                "id",
-                sorted({k[1] for k in wanted_keys}),
-                tool_context,
-                **window,
-                **people_filter,
-            )
-    elif wanted_keys is not None:
+        if not team and not skill and not person:
+            for st in staff:
+                if st.get("id") in matched_staff:
+                    continue
+                if role and not _title_matches(role, st.get("title")):
+                    continue
+                entry = {"person": st.get("fullName"), "email": st.get("email"),
+                         "title": st.get("title")}  # fmt: skip
+                if st.get("officeName"):
+                    entry["office"] = st.get("officeName")
+                no_record.append(entry)
+    elif candidates is not None:
+        wanted_keys = {_key(p) for p in candidates}
+
+    if wanted_keys is None:
+        capacity = await _get(path, tool_context, max_pages=1, **window, **people_filter)
+    elif not wanted_keys:
+        capacity = _Read()
+    else:
         capacity = await _get_in(
             path, "id", sorted({k[1] for k in wanted_keys}), tool_context, **window,
             **people_filter,
         )  # fmt: skip
-    else:
-        capacity = await _get(path, tool_context, max_pages=1, **window, **people_filter)
     if is_error(capacity):
         return _with_hint(capacity)
     reads.append(capacity)
@@ -744,67 +906,67 @@ async def resourcing_capacity(
         if k in seen or (wanted_keys is not None and k not in wanted_keys):
             continue
         seen.add(k)
-        cap, alloc = _hours(c.get("capacityHours")), _hours(c.get("allocatedHours"))
-        row: dict[str, Any] = {
-            "person": c.get("name"),
-            "email": c.get("email"),
-            "capacity_h": cap,
-            "allocated_h": alloc,
-            "available_h": _hours(c.get("availableHours")),
-            "utilization_pct": c.get("utilizationPercent"),
-            "time_off_h": _hours(c.get("timeOffHours")),
-            "source": c.get("source"),
-        }
-        if c.get("team"):
-            row["team"] = c.get("team")
+        row = _capacity_row(c, s, e)
         if office_rec is not None:
             row["office"] = office_rec.get("name")
             if match_how.get(k) == "ub_name_match":
                 row["office_from"] = "ub_name_match"
-        flags = []
-        if cap > 0 and alloc > cap:
-            flags.append("over_capacity")
-        if cap == 0:
-            flags.append("no_capacity_in_window")
-        if flags:
-            row["flags"] = ", ".join(flags)
+        if k in by_title:
+            row["role_from"] = "ub_title"
         rows.append(row)
 
     rows.sort(key=lambda r: (-r["available_h"], r["person"] or ""))
-    cap_sum = sum(r["capacity_h"] for r in rows)
-    alloc_sum = sum(r["allocated_h"] for r in rows)
+
+    def total(field: str) -> float:
+        return round(sum(r[field] for r in rows), 1)
+
+    cap_sum, alloc_sum, conf_sum = total("capacity_h"), total("allocated_h"), total("confirmed_h")
+    holidays: dict[str, int] = {}
+    for c in capacity.rows:
+        if (str(c.get("source") or ""), str(c.get("personId") or "")) in seen:
+            for h in c.get("holidays") or []:
+                holidays[str(h)] = holidays.get(str(h), 0) + 1
+
+    def flagged(flag: str):
+        return lambda r: flag in r.get("flags", "")
+
     out: dict[str, Any] = {
         "start": s.isoformat(),
         "end": e.isoformat(),
         "days": days,
+        "weekdays": sum(1 for i in range(days) if (s + timedelta(days=i)).weekday() < 5),
+        # Already out of capacity; listed because they explain it.
+        "public_holidays": [{"date": d, "people": n} for d, n in sorted(holidays.items())],
         "filters": shown_filters,
         # A one-row list, so the totals are a citable evidence row.
         "totals": [
             {
                 "people": len(rows),
-                "capacity_h": round(cap_sum, 1),
-                "allocated_h": round(alloc_sum, 1),
-                "available_h": round(sum(r["available_h"] for r in rows), 1),
-                "time_off_h": round(sum(r["time_off_h"] for r in rows), 1),
+                "capacity_h": cap_sum,
+                "allocated_h": alloc_sum,
+                "confirmed_h": conf_sum,
+                "tentative_h": total("tentative_h"),
+                "available_h": total("available_h"),
+                "available_if_tentative_drops_h": total("available_if_tentative_drops_h"),
+                "time_off_h": total("time_off_h"),
                 "utilization_pct": round(100 * alloc_sum / cap_sum) if cap_sum else None,
-                "over_capacity": sum(1 for r in rows if "over_capacity" in r.get("flags", "")),
+                "confirmed_pct": round(100 * conf_sum / cap_sum) if cap_sum else None,
+                "over_capacity": sum(1 for r in rows if flagged("over_capacity")(r)),
             }
         ],
         # The lists questions most often want whole, never cut by the row cap.
         "lists": [
             {
-                "over_capacity": ", ".join(
-                    r["person"] for r in rows if "over_capacity" in r.get("flags", "")
-                )
-                or "nobody",
-                "nothing_booked": ", ".join(
-                    r["person"] for r in rows if r["capacity_h"] > 0 and r["allocated_h"] == 0
-                )
-                or "nobody",
-                "no_capacity": ", ".join(
-                    r["person"] for r in rows if "no_capacity_in_window" in r.get("flags", "")
-                )
-                or "nobody",
+                "on_leave": _names(rows, lambda r: "leave" in r, lambda r: r["leave"]),
+                "over_capacity": _names(rows, flagged("over_capacity")),
+                "nothing_booked": _names(
+                    rows, lambda r: r["capacity_h"] > 0 and r["allocated_h"] == 0
+                ),
+                "part_time": _names(rows, flagged("part_time")),
+                "no_capacity": _names(rows, lambda r: r["capacity_h"] == 0),
+                "contract_ends": _names(
+                    rows, lambda r: "contract_ends" in r, lambda r: r["contract_ends"]
+                ),
             }
         ],
         "people": rows[:MAX_ROWS],
@@ -820,6 +982,17 @@ async def resourcing_capacity(
             "NOT free and not in the totals. Say so; never call them available.",
             "people": no_record[:MAX_NO_RECORD],
         }
+    title_only = sorted(r["person"] or "" for r in rows if r.get("role_from") == "ub_title")
+    if title_only:
+        warnings.append(
+            "Matched the role on UB's job title, not the planner's role "
+            f"(role_from: ub_title): {', '.join(title_only)}."
+        )
+    if skill and not rows and not person:
+        warnings.append(
+            f"No one in the planners has a skill like {skill!r}. Skills are the planners' own "
+            "(few are recorded); try the role instead."
+        )
     if capacity.cut:
         warnings.append("Resourcing returned more people than one call reads; totals may be short.")
     if warnings:

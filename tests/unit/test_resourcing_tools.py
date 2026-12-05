@@ -8,10 +8,13 @@ Pinned here: blended rows keep their leg (`source`) and every answer carries
 each leg's `asOf`; ids are only unique within a leg; a date range reads the
 open-ended allocations apart and merges them; an office becomes UB staff,
 joined to the planner's people by email then by name, and capacity is read
-for those people only; who could not be placed is said; role and team are
-`.contains` filters on the people; paging follows `nextOffset` and stops at
-null (or at the page cap, said); a long `.in` list is split under the
-relay's length limit; and the relay's error codes come back as errors.
+for those people only; who could not be placed is said; team and skill are
+`.contains` filters on the people, and role is the planner's role or else
+the UB job title (marked); rows carry confirmed and tentative hours,
+projects, leave, holidays, working days, part-time and contract end;
+paging follows `nextOffset` and stops at null (or at the page cap, said); a
+long `.in` list is split under the relay's length limit; and the relay's
+error codes come back as errors.
 """
 
 from __future__ import annotations
@@ -78,13 +81,19 @@ class FakeRelay:
 
     async def post(self, path: str, body: dict, tool_context: Any = None) -> Any:
         assert path == "/org/query" and body["entity"] == "staff"
-        office = body["filter"].get("officeId", {})
+        self.calls.append((path, body["filter"]))
+        if "/org/query" in self.errors:
+            return self.errors["/org/query"]
+        office = body["filter"].get("officeId")
+        title = body["filter"].get("title", {}).get("like", "").strip("%").lower()
         rows = [
             s
             for s in self.staff
-            if ("eq" in office and s["officeId"] == office["eq"])
+            if office is None
+            or ("eq" in office and s["officeId"] == office["eq"])
             or ("is_null" in office and s["officeId"] is None)
         ]
+        rows = [s for s in rows if title in (s.get("title") or "").lower()]
         return {"results": rows, "truncated": False}
 
     def sent(self, view: str) -> list[dict]:
@@ -111,8 +120,10 @@ def _assignment(aid: str, person: str, project: str, start: str, end: str | None
             "role": "Art Director", "is_billable": True, **extra}  # fmt: skip
 
 
-def _staff(sid: str, name: str, email: str | None, office: dict | None) -> dict:
-    return {"id": sid, "fullName": name, "email": email, "title": "Art Director",
+def _staff(
+    sid: str, name: str, email: str | None, office: dict | None, title: str = "Art Director"
+) -> dict:
+    return {"id": sid, "fullName": name, "email": email, "title": title,
             "officeId": office["id"] if office else None}  # fmt: skip
 
 
@@ -297,13 +308,20 @@ async def test_no_grant_comes_back_as_an_error_with_its_code(relay):
 # ── resourcing_capacity ───────────────────────────────────────────────────────
 
 
-def _cap(pid: str, name: str, email: str | None, cap: float, alloc: float, source="runn"):
+def _cap(pid: str, name: str, email: str | None, cap: float, alloc: float, source="runn",
+         tentative: float = 0, **extra):  # fmt: skip
+    """A /capacity row (resourcing-aggregate#21), with the people columns the
+    relay filters on."""
     return {"source": source, "id": pid, "personId": pid, "name": name, "email": email,
-            "team": "Creative", "role": "Art Director", "is_archived": False,
+            "team": "Creative", "role": "Art Director", "is_archived": False, "skills": [],
             "capacityHours": cap, "allocatedHours": alloc,
+            "confirmedHours": alloc - tentative, "tentativeHours": tentative,
             "availableHours": max(cap - alloc, 0),
+            "availableIfTentativeDropsHours": max(cap - alloc + tentative, 0),
             "utilizationPercent": round(100 * alloc / cap) if cap else None,
-            "timeOffHours": 0}  # fmt: skip
+            "timeOffHours": 0, "workingDays": ["monday", "tuesday", "wednesday", "thursday",
+            "friday"], "partTime": False, "contractEnds": None, "projects": [],
+            "holidays": [], "leave": [], **extra}  # fmt: skip
 
 
 async def test_an_office_becomes_ub_staff_joined_by_email_then_name(relay):
@@ -341,9 +359,13 @@ async def test_an_office_becomes_ub_staff_joined_by_email_then_name(relay):
         "people": 2,
         "capacity_h": 48.0,
         "allocated_h": 12.0,
+        "confirmed_h": 12.0,
+        "tentative_h": 0.0,
         "available_h": 36.0,
+        "available_if_tentative_drops_h": 36.0,
         "time_off_h": 0.0,
         "utilization_pct": 25,
+        "confirmed_pct": 25,
         "over_capacity": 0,
     }
     assert any("Sofia Reyes" in w for w in result["warnings"])
@@ -353,23 +375,159 @@ async def test_an_office_becomes_ub_staff_joined_by_email_then_name(relay):
                                     "contract_version": 1}  # fmt: skip
 
 
-async def test_role_and_team_are_contains_filters_on_people(relay):
+async def test_team_and_skill_are_contains_filters_on_people(relay):
     relay.capacity = [
-        _cap("1", "Ana", "ana@anomaly.com", 40, 50),
-        {**_cap("2", "Ben", "ben@anomaly.com", 40, 0), "role": "Strategist"},
+        _cap("1", "Ana", "ana@anomaly.com", 40, 50, skills=["Motion Design"]),
+        _cap("2", "Ben", "ben@anomaly.com", 40, 0, skills=["Motion Design", "CGI"]),
+        _cap("3", "Cy", "cy@anomaly.com", 40, 0, skills=["Copywriting"]),
     ]
     result = await resourcing_capacity(
-        "2027-01-04", "2027-01-08", role="strategy", team="planning teams"
+        "2027-01-04", "2027-01-08", team="creatives", skill="motion design"
     )
     [call] = relay.sent("capacity")
-    assert call["role.contains"] == "strateg" and call["team.contains"] == "planning team"
-    assert result["filters"]["role"] == "role contains 'strateg'"
+    assert call["team.contains"] == "creative" and call["skills.contains"] == "motion design"
+    assert result["filters"]["skill"] == "skills contain 'motion design'"
+    assert result["lists"][0]["over_capacity"] == "Ana"
+    assert result["lists"][0]["nothing_booked"] == "Ben"
+    assert "over_capacity" in result["people"][-1]["flags"]
 
     relay.calls.clear()
-    everyone = await resourcing_capacity("2027-01-04", "2027-01-08")
-    assert everyone["lists"][0]["over_capacity"] == "Ana"
-    assert everyone["lists"][0]["nothing_booked"] == "Ben"
-    assert "over_capacity" in everyone["people"][-1]["flags"]
+    nobody = await resourcing_capacity("2027-01-04", "2027-01-08", skill="juggling")
+    assert nobody["people"] == [] and any("juggling" in w for w in nobody["warnings"])
+
+
+async def test_role_matches_the_planner_role_or_else_the_ub_job_title(relay):
+    relay.staff = [
+        # Planner role "Designer", UB title "Head of Strategy": found by title.
+        _staff("s1", "Ryan Foster", "ryan@anomaly.com", LA, title="Head of Strategy"),
+        # No email in the planner: found by title through a unique name.
+        _staff("s2", "Jo Okafor", "jo@anomaly.com", LONDON, title="Strategy Director"),
+        # In UB as a strategist, with no planner record.
+        _staff("s3", "Rosa Diaz", "rosa@anomaly.com", LA, title="Strategist"),
+    ]
+    relay.legs = {
+        "runn": {
+            "people": [
+                _person("1", "Ana Strat", "ana@anomaly.com", role="Strategist"),
+                _person("2", "Ryan Foster", "ryan@anomaly.com", role="Designer"),
+                _person("3", "Jo Okafor", None, role=None),
+                _person("4", "Pat Design", "pat@anomaly.com", role="Designer"),
+            ]
+        }
+    }
+    relay.capacity = [
+        {**_cap("1", "Ana Strat", "ana@anomaly.com", 40, 0), "role": "Strategist"},
+        {**_cap("2", "Ryan Foster", "ryan@anomaly.com", 40, 8), "role": "Designer"},
+        {**_cap("3", "Jo Okafor", None, 40, 16), "role": None},
+        {**_cap("4", "Pat Design", "pat@anomaly.com", 40, 0), "role": "Designer"},
+    ]
+
+    result = await resourcing_capacity("2027-01-04", "2027-01-08", role="strategy")
+
+    rows = {r["person"]: r for r in result["people"]}
+    assert set(rows) == {"Ana Strat", "Ryan Foster", "Jo Okafor"}
+    assert "role_from" not in rows["Ana Strat"]
+    assert rows["Ryan Foster"]["role_from"] == rows["Jo Okafor"]["role_from"] == "ub_title"
+    assert any("ub_title" in w and "Jo Okafor" in w for w in result["warnings"])
+    assert any("by name" in w and "Jo Okafor" in w for w in result["warnings"])
+    # One UB query, on the title's stem; capacity for the matched people only.
+    [ub] = [f for path, f in relay.calls if path == "/org/query"]
+    assert ub["title"] == {"like": "%strateg%"}
+    [cap] = relay.sent("capacity")
+    assert cap["id.in"] == "1,2,3" and "role.contains" not in cap
+    assert result["filters"]["role"].startswith("role contains 'strateg'")
+    assert [p["person"] for p in result["no_record"]["people"]] == ["Rosa Diaz"]
+
+
+async def test_role_falls_back_to_the_planner_role_alone_when_ub_cannot_be_read(relay):
+    relay.errors["/org/query"] = {"error": True, "status": 503, "message": "down"}
+    relay.legs = {"runn": {"people": [_person("1", "Ana", "ana@anomaly.com", role="Strategist"),
+                                      _person("2", "Ben", "ben@anomaly.com")]}}  # fmt: skip
+    relay.capacity = [{**_cap("1", "Ana", "ana@anomaly.com", 40, 0), "role": "Strategist"},
+                      _cap("2", "Ben", "ben@anomaly.com", 40, 0)]  # fmt: skip
+    result = await resourcing_capacity("2027-01-04", "2027-01-08", role="strategist")
+    assert [r["person"] for r in result["people"]] == ["Ana"]
+    assert any("job titles could not be read" in w for w in result["warnings"])
+
+
+async def test_an_office_and_a_role_match_the_offices_people_by_role_or_title(relay):
+    relay.staff = [
+        _staff("s1", "Marcus Bell", "marcus@anomaly.com", LA),
+        _staff("s2", "Dylan Cho", "dylan@anomaly.com", LA, title="Senior Designer"),
+        _staff("s3", "Kai Nakamura", "kai@anomaly.com", LA, title="Art Director"),
+    ]
+    relay.legs = {"runn": {"people": [
+        _person("1", "Marcus Bell", "marcus@anomaly.com", role=None),
+        _person("2", "Dylan Cho", "dylan@anomaly.com", role="Designer"),
+    ]}}  # fmt: skip
+    relay.capacity = [_cap("1", "Marcus Bell", "marcus@anomaly.com", 40, 0),
+                      _cap("2", "Dylan Cho", "dylan@anomaly.com", 40, 0)]  # fmt: skip
+    result = await resourcing_capacity("2027-01-04", "2027-01-08", office="LA", role="art director")
+    assert [r["person"] for r in result["people"]] == ["Marcus Bell"]
+    assert result["people"][0]["role_from"] == "ub_title"
+    # UB staff there with that title and no planner record.
+    assert [p["person"] for p in result["no_record"]["people"]] == ["Kai Nakamura"]
+
+
+async def test_rows_carry_tentative_projects_leave_holidays_and_contract_end(relay):
+    relay.capacity = [
+        _cap(
+            "1", "Priya Nair", "priya@anomaly.com", 24, 16, tentative=8,
+            workingDays=["monday", "tuesday", "wednesday", "thursday"], contractEnds="2026-11-25",
+            projects=[
+                {"projectId": "20", "project": "Solace Pitch", "client": "Solace",
+                 "tentative": True, "hours": 8},
+                {"projectId": "10", "project": "Vela", "client": "Vela", "tentative": False,
+                 "hours": 8},
+            ],
+            holidays=["2026-11-26", "2026-11-27"],
+            leave=[{"startDate": "2026-11-20", "endDate": "2026-11-23", "type": "time_off",
+                    "hoursPerDay": None},
+                   {"startDate": "2026-11-24", "endDate": "2026-11-24", "type": "sabbatical",
+                    "hoursPerDay": 4},
+                   {"startDate": "2026-11-27", "endDate": "2026-11-27", "type": "rostered_off",
+                    "hoursPerDay": None}],
+        ),
+        _cap("2", "Theo Grant", "theo@anomaly.com", 0, 0, timeOffHours=40,
+             leave=[{"startDate": "2026-11-16", "endDate": "2026-12-04", "type": "time_off",
+                     "hoursPerDay": None}]),
+        _cap("3", "Sam Rivera", "sam@anomaly.com", 40, 48, partTime=True,
+             holidays=["2026-11-26"]),
+    ]  # fmt: skip
+
+    result = await resourcing_capacity("2026-11-23", "2026-11-27")
+
+    rows = {r["person"]: r for r in result["people"]}
+    priya = rows["Priya Nair"]
+    assert (
+        priya["confirmed_h"],
+        priya["tentative_h"],
+        priya["available_if_tentative_drops_h"],
+    ) == (8, 8, 16)
+    assert priya["projects"] == "Solace Pitch (TENTATIVE) 8h; Vela 8h"
+    assert priya["works"] == "Mon-Thu"
+    assert priya["holidays"] == "2026-11-26..2026-11-27"
+    assert priya["leave"] == "2026-11-20..2026-11-23; 2026-11-24 sabbatical (4h/day)"
+    assert priya["contract_ends"] == "2026-11-25"
+    # A Mon-Thu week is part-time even over a Mon-Fri window.
+    assert {"part_time", "contract_ends_in_window"} <= set(priya["flags"].split(", "))
+    assert "on_leave_whole_window" in rows["Theo Grant"]["flags"]
+    assert set(rows["Sam Rivera"]["flags"].split(", ")) == {"over_capacity", "part_time"}
+
+    lists = result["lists"][0]
+    assert lists["part_time"] == "Priya Nair, Sam Rivera"
+    assert lists["no_capacity"] == "Theo Grant"
+    assert lists["contract_ends"] == "Priya Nair (2026-11-25)"
+    assert lists["on_leave"].startswith("Priya Nair (2026-11-20..2026-11-23")
+    assert "Theo Grant (2026-11-16..2026-12-04)" in lists["on_leave"]
+    assert result["public_holidays"] == [
+        {"date": "2026-11-26", "people": 2},
+        {"date": "2026-11-27", "people": 1},
+    ]
+    totals = result["totals"][0]
+    assert (totals["confirmed_h"], totals["tentative_h"]) == (56.0, 8.0)
+    assert totals["available_if_tentative_drops_h"] == 16.0
+    assert result["weekdays"] == 5
 
 
 async def test_one_person_by_email_reads_only_their_row(relay):
@@ -396,10 +554,12 @@ async def test_capacity_off_comes_back_as_an_error_with_its_code(relay):
     assert "resourcing_allocations" in result["hint"]
 
 
-async def test_a_window_past_100_days_is_refused_without_a_call(relay):
-    result = await resourcing_capacity("2027-01-01", "2027-04-30")
-    assert result["error"] is True and "100 days" in result["message"]
+async def test_a_window_past_190_days_is_refused_without_a_call(relay):
+    result = await resourcing_capacity("2027-01-01", "2027-07-31")
+    assert result["error"] is True and "190 days" in result["message"]
     assert relay.calls == []
+    half_year = await resourcing_capacity("2027-01-01", "2027-06-30")
+    assert half_year["days"] == 181 and relay.sent("capacity")[0]["to"] == "2027-06-30"
 
 
 # ── reading the relay ─────────────────────────────────────────────────────────

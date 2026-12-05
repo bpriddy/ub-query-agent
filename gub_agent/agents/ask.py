@@ -116,9 +116,6 @@ TOOL_PHRASES: dict[str, str] = {
     "find_files": "Searching file names",
     "resourcing_allocations": "Checking staffing in resourcing",
     "resourcing_capacity": "Working out capacity in resourcing",
-    "float_allocations": "Checking the schedule in Float",
-    "float_availability": "Checking capacity in Float",
-    "float_capacity": "Working out capacity in Float",
 }
 
 # "runn" stays the wire name of the resourcing source until UB #302 (see TOOL_SOURCE).

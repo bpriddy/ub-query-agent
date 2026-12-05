@@ -6,12 +6,14 @@ The live run (run_eval.py) costs tokens and never runs here. What does:
   * the ground truth says what the fixtures were built to say;
   * the question set is the size the eval promises, and every name it
     grades on exists;
-  * the fake UB serves the relays (resourcing's over a Runn leg, Runn's, and
-    Float's when asked), and the real `resourcing_allocations` reads it;
-  * `resourcing_capacity` joins UB's offices and filters by role, team and
-    person, and `float_capacity` agrees with the ground truth for every
-    person over several windows. (Resourcing computes Runn's capacity; the
-    fake serves the ground truth's figures for it.)
+  * the fake UB serves the relays (resourcing's over a Runn leg, and Runn's),
+    and the real `resourcing_allocations` reads it;
+  * `resourcing_capacity` joins UB's offices, filters by role (falling back
+    to UB's job title), skill, team and person, and carries what the old Runn
+    tool gave (confirmed and tentative hours, projects, leave, holidays,
+    working days, part-time, contract end), agreeing with the ground truth
+    for every person over several windows. (Resourcing computes capacity;
+    the fake serves the ground truth's figures for it.)
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ import json
 import pytest
 
 from gub_agent.tools import _client
-from gub_agent.tools.float import float_capacity
 from gub_agent.tools.resourcing import resourcing_allocations, resourcing_capacity
 from tests.evals.runn_resourcing import questions, world
 from tests.evals.runn_resourcing.fake_ub import FakeUb
@@ -53,7 +54,6 @@ def test_the_fixtures_on_disk_are_what_world_builds(data):
     built = world.build()
     assert json.loads(json.dumps(built["runn"])) == data["runn"]
     assert json.loads(json.dumps(built["ub"])) == data["ub"]
-    assert json.loads(json.dumps(built["float"])) == data["float"]
 
 
 def test_the_fixtures_hold_together(data):
@@ -219,8 +219,6 @@ async def test_the_fake_serves_what_the_relay_serves(fake):
     assert bad == (400, bad[1]) and bad[1]["code"] == "RUNN_BAD_QUERY"
     # A placeholder is readable by id, as Runn's GET /people/{id} is.
     assert fake.route("GET", "/relay/runn/people/901", {}, None)[1]["firstName"] == "Designer"
-    # Float is not configured unless the run asks for it.
-    assert fake.route("GET", "/relay/float/people", {}, None)[0] == 503
 
 
 WINDOWS = [
@@ -233,37 +231,48 @@ WINDOWS = [
 OFFICE = {"LA": "Los Angeles", "NYC": "New York", "London": "London"}
 
 
-async def test_float_capacity_agrees_with_the_ground_truth(data, truth):
-    """float_capacity, through the fake Float relay, gives every person exactly
-    the capacity, confirmed and tentative hours, and office, that truth.py
-    computes from Runn's own records (the same agency in Float's shapes)."""
-    server = FakeUb(data, sources=("float",))
-    await server.start()
-    _client.GUB_BASE_URL, _client.GUB_SERVICE_JWT = server.url, "eval-test"
-    try:
-        for start, end in WINDOWS:
-            result = await float_capacity(start, end)
-            rows = {r["person"]: r for r in result["people"]}
-            assert len(rows) == 40, start
-            for pid in truth.people:
-                load = truth.load(pid, d(start), d(end))
-                row = rows[truth.name(pid)]
-                got = (row["capacity_h"], row["confirmed_h"], row["tentative_h"], row["office"])
-                want = (
-                    round(load.capacity / 60, 1),
-                    round(load.confirmed / 60, 1),
-                    round(load.tentative / 60, 1),
-                    OFFICE[truth.office(pid)],
-                )
-                assert got == want, (start, truth.name(pid))
-            # UB staff with no planner record are listed apart, never as free.
-            assert {p["person"] for p in result["no_record"]["people"]} == {
-                "Kai Nakamura",
-                "Rosa Diaz",
-            }
-    finally:
-        await _client.aclose_client()
-        await server.stop()
+async def test_capacity_agrees_with_the_ground_truth(fake, truth):
+    """Every person, over several windows: capacity, confirmed and tentative
+    hours, and what would be free if tentative work fell through, as truth.py
+    computes them from Runn's own records; and the old Runn rows' detail."""
+    for start, end in WINDOWS:
+        result = await resourcing_capacity(start, end)
+        rows = {r["person"]: r for r in result["people"]}
+        assert len(rows) == 40, start
+        for pid in truth.people:
+            load = truth.load(pid, d(start), d(end))
+            row = rows[truth.name(pid)]
+            got = (row["capacity_h"], row["confirmed_h"], row["tentative_h"],
+                   row["available_if_tentative_drops_h"])  # fmt: skip
+            want = tuple(
+                round(m / 60, 1)
+                for m in (load.capacity, load.confirmed, load.tentative, load.free_confirmed)
+            )
+            assert got == want, (start, truth.name(pid))
+        totals = result["totals"][0]
+        assert totals["allocated_h"] == round(totals["confirmed_h"] + totals["tentative_h"], 1)
+
+
+async def test_capacity_rows_carry_the_old_runn_detail(fake):
+    week = await resourcing_capacity("2026-11-23", "2026-11-27", office="LA")
+    rows = {r["person"]: r for r in week["people"]}
+    # Thanksgiving and the day after, as dates; and the week's own holidays.
+    assert rows["Marcus Bell"]["holidays"] == "2026-11-26..2026-11-27"
+    assert {h["date"] for h in week["public_holidays"]} == {"2026-11-26", "2026-11-27"}
+    # Sofia Reyes works Mon-Thu: part-time, said in words.
+    assert rows["Sofia Reyes"]["works"] == "Mon-Thu"
+    assert "part_time" in rows["Sofia Reyes"]["flags"]
+    assert "Sofia Reyes" in week["lists"][0]["part_time"]
+    # Priya Nair is on tentative work only: free if it falls through.
+    priya = rows["Priya Nair"]
+    assert priya["confirmed_h"] == 0 and priya["tentative_h"] > 0
+    assert "(TENTATIVE)" in priya["projects"]
+    assert priya["available_if_tentative_drops_h"] == priya["capacity_h"]
+    # Theo Grant is on leave all week.
+    assert "on_leave_whole_window" in rows["Theo Grant"]["flags"]
+    assert "Theo Grant (" in week["lists"][0]["on_leave"]
+    december = await resourcing_capacity("2026-12-01", "2026-12-31")
+    assert december["lists"][0]["contract_ends"] != "nobody"
 
 
 @pytest.mark.parametrize("office", sorted(OFFICE))
@@ -285,7 +294,7 @@ async def test_resourcing_capacity_places_everyone_in_their_ub_office(fake, trut
         }
 
 
-async def test_capacity_filters_by_office_role_team_and_person(fake):
+async def test_capacity_filters_by_office_role_skill_team_and_person(fake, truth):
     week = ("2026-11-23", "2026-11-27")
     la_ads = await resourcing_capacity(*week, office="LA", role="art direction")
     assert [r["person"] for r in la_ads["people"]] == [
@@ -304,6 +313,11 @@ async def test_capacity_filters_by_office_role_team_and_person(fake):
     strategists = await resourcing_capacity("2027-01-01", "2027-03-31", role="strategy")
     assert strategists["totals"][0]["people"] == 7
 
+    # A skill is `skills.contains` on the planner's people, as role is.
+    motion = await resourcing_capacity(*week, skill="motion design")
+    want = {truth.name(p) for p in truth.people if "Motion Design" in truth.person_skills(p)}
+    assert {r["person"] for r in motion["people"]} == want and len(want) >= 2
+
     london = await resourcing_capacity("2026-12-01", "2026-12-31", office="London", team="design")
     harry = next(r for r in london["people"] if r["person"] == "Harry Evans")
     assert harry["office_from"] == "ub_name_match"
@@ -317,16 +331,8 @@ async def test_capacity_filters_by_office_role_team_and_person(fake):
 
     unknown = await resourcing_capacity(*week, office="Paris")
     assert unknown["error"] is True and "Los Angeles" in unknown["message"]
-    too_long = await resourcing_capacity("2027-01-01", "2027-06-30")
-    assert too_long["error"] is True and "100 days" in too_long["message"]
-
-
-def test_the_float_subset(truth):
-    qs = questions.build_float(truth)
-    assert len(qs) == len(questions.FLOAT_SUBSET)
-    assert all(q["id"].startswith("float-") for q in qs)
-    # A follow-up never runs without the turn it follows.
-    by_chain: dict[str, int] = {}
-    for q in qs:
-        by_chain[q["chain"]] = by_chain.get(q["chain"], 0) + 1
-    assert by_chain["float-la-ad"] == by_chain["float-over"] == 2
+    # Up to 190 days in one call, as the old Runn tool read.
+    half_year = await resourcing_capacity("2026-11-18", "2027-05-18")
+    assert half_year["days"] == 182 and half_year["totals"][0]["people"] == 40
+    too_long = await resourcing_capacity("2027-01-01", "2027-07-31")
+    assert too_long["error"] is True and "190 days" in too_long["message"]
