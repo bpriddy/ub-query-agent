@@ -93,8 +93,9 @@ Where a person connects Gemini Enterprise once, for every app. Code:
   grant is stored under that UB user id. The UB session the exchange opens is
   closed at once. So the client must be one UB admits: its id on an active
   `trusted_apps` row in that environment.
-- **Consent:** `openid email discoveryengine.assist.readwrite`, offline,
-  `prompt=consent`. Only the assist scope is recorded on the grant.
+- **Consent:** `openid email discoveryengine.assist.readwrite drive.readonly`,
+  offline, `prompt=consent`. The assist and Drive scopes granted are recorded on
+  the grant.
 - **Cookies:** the OAuth state (10 min) and the manage sign-in (15 min), each
   a KMS ciphertext with its own `aad`, `Path=/connect`, host-only on UB's
   host. No extra secret.
@@ -137,7 +138,9 @@ Steps, per environment, in order:
    - Audience: **Internal**.
    - Data Access → Add or remove scopes: `openid`, `.../auth/userinfo.email`
      (`email`), and, under "Manually add scopes",
-     `https://www.googleapis.com/auth/discoveryengine.assist.readwrite`.
+     `https://www.googleapis.com/auth/discoveryengine.assist.readwrite` and
+     `https://www.googleapis.com/auth/drive.readonly` (the HR handbook relay
+     reads Drive as the person).
 3. **Clients → Create client → Web application**, name `ub-connect-<env>`.
    No JavaScript origins. Authorized redirect URIs: the row above. Create,
    then copy the client id and secret (download the JSON: the secret is shown
