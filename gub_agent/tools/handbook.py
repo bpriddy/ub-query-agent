@@ -166,9 +166,9 @@ async def search_hr_handbook(
         "modified"}], "unreadable": [{"title", "office", "reason"}]}, best
         file first. Each passage is evidence: cite its row, name the document
         by its title and say which office it is for. `unreadable` lists
-        matching documents the person's access did not let UB read. Empty
-        lists mean nothing in the handbook matched. On failure, an error dict
-        with a `code`.
+        matching documents UB could not read (the person's access, or a
+        file whose text does not extract). Empty lists mean nothing in the
+        handbook matched. On failure, an error dict with a `code`.
     """
     query = (query or "").strip()
     if len(query) < 2:
