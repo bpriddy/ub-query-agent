@@ -5,7 +5,7 @@ The HR handbook is offered only on an /ask engine that turns it on
 Both flags are read at import, so each mode is imported in its own
 interpreter. Without KNOWLEDGE_SOURCE an /ask engine is offered exactly what it
 was and its prompt never names the handbook. With it, `search_hr_handbook` follows
-Runn's tools and the handbook section is appended. KNOWLEDGE_SOURCE alone, on an
+the resourcing tools and the handbook section is appended. KNOWLEDGE_SOURCE alone, on an
 engine without the /ask contract, changes nothing.
 """
 
@@ -34,7 +34,7 @@ print(json.dumps({
 }))
 """
 
-FLAGS = ("ASK_CONTRACT", "FLOAT_SOURCE", "KNOWLEDGE_SOURCE")
+FLAGS = ("ASK_CONTRACT", "KNOWLEDGE_SOURCE")
 
 
 def _probe(ask: str | None, knowledge: str | None) -> dict:
@@ -51,7 +51,7 @@ def _probe(ask: str | None, knowledge: str | None) -> dict:
 
 def test_an_ask_engine_without_the_handbook_is_unchanged():
     probe = _probe("1", None)
-    assert probe["tools"] == [*probe["all"], "runn_allocations", "runn_capacity"]
+    assert probe["tools"] == [*probe["all"], "resourcing_allocations", "resourcing_capacity"]
     assert probe["handbook_in_prompt"] is False
 
 
@@ -59,8 +59,8 @@ def test_an_ask_engine_with_the_handbook_is_offered_and_told_about_it():
     probe = _probe("1", "1")
     assert probe["tools"] == [
         *probe["all"],
-        "runn_allocations",
-        "runn_capacity",
+        "resourcing_allocations",
+        "resourcing_capacity",
         "search_hr_handbook",
     ]
     assert probe["handbook_in_prompt"] is True

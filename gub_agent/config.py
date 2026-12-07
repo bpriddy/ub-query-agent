@@ -512,13 +512,6 @@ EVIDENCE_ROWS_EVENT: bool = os.environ.get("EVIDENCE_ROWS_EVENT", "0").lower() i
 # import.
 ASK_CONTRACT: bool = os.environ.get("ASK_CONTRACT", "0").lower() in ("1", "true", "yes")
 
-# Float as a resourcing source (tools/float.py), read through UB's
-# /relay/float. Offered only on the /ask engine (ASK_CONTRACT) and only when
-# on: turn it on once UB's Float relay has a token in that environment (off,
-# the relay answers FLOAT_NOT_CONFIGURED to every call). Off, the default, the
-# engine's tools and prompt are unchanged. Read at import.
-FLOAT_SOURCE: bool = os.environ.get("FLOAT_SOURCE", "0").lower() in ("1", "true", "yes")
-
 # The HR handbook as a /ask source (tools/handbook.py): passages UB's
 # /relay/handbook/search reads from Drive as the person, with the Google token
 # this service mints into temp:workspace_token (so it needs a grant with

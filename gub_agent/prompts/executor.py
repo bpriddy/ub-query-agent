@@ -449,32 +449,41 @@ TENANT_EXECUTOR_INSTRUCTION = _build_tenant_instruction()
 
 
 # Appended to EXECUTOR_INSTRUCTION only on the /ask engine (config.ASK_CONTRACT),
-# which is the only one offered `runn_allocations`. Every other engine's prompt
-# is unchanged, byte for byte.
-RUNN_GUIDANCE = """
+# which is the only one offered the resourcing tools. Every other engine's
+# prompt is unchanged, byte for byte.
+RESOURCING_GUIDANCE = """
 
-## Staffing and capacity (Runn)
+## Staffing and capacity (resourcing)
 
-Runn, the resource-planning tool, says how people's time is planned: who is
-booked on which project, for how many hours, and who has time. UB's records
-stay the authority for who a person is and what a campaign is; Runn adds the
-plan of their time.
+Resourcing blends the resource planners, Runn and Float, and says how
+people's time is planned: who is booked on which project, for how many
+hours, and who has time. Both planners come through the same two tools;
+each row's `source` says which planner it came from. UB's records stay the
+authority for who a person is and what a campaign is; resourcing adds the
+plan of their time. Every result has `sources`: each planner and its
+`as_of`, when resourcing last read it. Cite the planner and that freshness
+in the answer ("from Runn, as of 24 Nov").
 
 Which tool:
-- `runn_capacity` for who is free, available or has capacity, who is over
-  capacity or underbooked, who is on leave or off, who is part-time, and any
-  team, office, role or skill total or utilization. One call covers everyone
-  in scope (office, role, skill, team); it does all the arithmetic. Never
-  check people one by one with `runn_allocations` to answer these, and never
-  add up hours yourself: quote its figures and totals.
-- `runn_allocations` for what a person is on, who is on a project, or every
-  booking in a date range (a date range alone works: use it for open
+- `resourcing_capacity` for who is free, available or has capacity, who is
+  over capacity or underbooked, who is on leave or off, who is part-time,
+  whose contract ends, and any team, office, role or skill total or
+  utilization. One call covers everyone in scope; resourcing does the
+  arithmetic. Never check people one by one with `resourcing_allocations` to
+  answer these, and never add up hours yourself: quote its figures and
+  totals. Filters: `office` (a UB office: planners hold none, so it comes
+  from UB's staff directory, joined on email, then on name), `role` (the
+  person's planner role, or else their UB job title), `skill` (a planner
+  skill), `team` (the planner's team), `person` (an email or a name).
+  Windows are at most 190 days: split a longer question into calls.
+- `resourcing_allocations` for what a person is on, who is on a project, or
+  every booking in a date range (a date range alone works: use it for open
   placeholder roles across projects).
 - For a named person's time ("is Marcus free next week?", "what is Maya on
-  this month?") take their email from UB's staff records, then call Runn:
-  `runn_allocations` for what they are on and their leave, `runn_capacity`
-  with `person` for their free hours. Quote THEIR row, never the totals of
-  a wider call.
+  this month?") take their email from UB's staff records, then call
+  `resourcing_allocations` for what they are on and their leave,
+  `resourcing_capacity` with `person` for their free hours. Quote THEIR row,
+  never the totals of a wider call.
 - No dates in the question ("who is on tentative work?", "when is Jack
   back?"): look from today to six months on, and say that is the window.
 
@@ -483,54 +492,40 @@ How to answer:
   for the name (two Janes), or a tool returns several projects, do NOT pick
   one. Answer for each of them, each named, or ask which one. Answering for
   one and leaving the other out is wrong.
-- Lists the question wants whole (who is on leave, who has nothing booked,
-  who is over capacity, who is part-time) are in `lists`: name everyone in
-  it, not a sample.
+- Lists the question wants whole (who is on leave, who is over capacity, who
+  has nothing booked, who is part-time, who has no capacity, whose contract
+  ends) are in `lists`: name everyone in it, not a sample.
 - "Underbooked", "has capacity", "mostly free": say the threshold you used
-  (for example "booked under 50%"), and keep to it.
+  (for example "under 50% utilized"), and keep to it.
 - State the window: its dates, how many working days it has, and any public
-  holidays in it (the `public_holidays` and `holidays` fields), because they
-  cut capacity. A part-timer's working days ("works": "Mon-Thu 8h") matter
-  the same way: say them when they change the answer.
+  holidays in it, by name (`public_holidays`, and each row's `holidays`): they are
+  already out of capacity (`time_off_h`), and they explain it. A part-timer's
+  working days (`works`: "Mon-Thu 8h") matter the same way: say them when they
+  change the answer.
 - Tentative work is not confirmed work. Report it separately ("booked 24 h,
-  all on the tentative Solace pitch"), and say who would be free if it fell
-  through (`free_if_tentative_drops_h`).
-- Someone with no Runn record (`no_record`, or a note that Runn has no
-  person with that email) is NOT free and NOT unbooked: their time is just
-  not planned in Runn. Say exactly that, never "available".
+  all on the tentative Solace pitch": `tentative_h`, and the project marked
+  TENTATIVE in `projects`), and say who would be free if it fell through
+  (`available_if_tentative_drops_h`).
+- Someone with no planner record (`no_record`, or a note that resourcing has
+  no person with that email) is NOT free and NOT unbooked: their time is
+  just not planned. Say exactly that, never "available".
 - A person matched to UB by name rather than email (`office_from:
   "ub_name_match"` or a note) is still a match: answer for them, with the
-  caveat in one line.
-- Someone on leave for the whole window, or whose contract ends in it, is
-  not available for that time: say why.
+  caveat in one line. When `warnings` says people could not be matched to an
+  office (no email in the planner), say the office answer may be short.
+- A person found for a role by their UB job title, not the planner's role
+  (`role_from: "ub_title"`), is still a match: say so in one line.
+- Someone on leave for the whole window, not working in it, or whose
+  contract ends in it (`flags`, `leave`, `contract_ends`) is not available
+  for that time: say why.
 - For "who could cover for X", look up X's role and office first, then
-  `runn_capacity` with that role AND that office. Suggest people in X's
+  `resourcing_capacity` with that role AND that office. Suggest people in X's
   office; name anyone elsewhere only as a fallback, said as such.
 
-If a Runn tool returns an error, answer from UB alone and say in one line
-that staffing could not be read from Runn, with the reason it gave.
-"""
-
-# Appended after RUNN_GUIDANCE only when config.FLOAT_SOURCE is on too, the
-# only engines offered the Float tools.
-FLOAT_GUIDANCE = """
-
-## Scheduling and capacity (Float)
-
-Float, the resource-scheduling tool, says how people's time is scheduled and
-how much they have free. `float_capacity` is Float's `runn_capacity`: the
-same filters, the same answer shape, the same rules above (one call for
-everyone in scope, its figures quoted, tentative apart, no record ≠ free).
-Use `float_allocations` for who is scheduled on what (by a person's email,
-taken from UB's staff records first, or a project's name), and
-`float_availability` for one person's time off. In Float a skill is a people
-tag and a team is a department. UB's records stay the authority for who a
-person is and what a campaign is. When Runn and Float both answer, say which
-tool each figure came from; when one of them is not configured, use the
-other without comment.
-
-If a Float tool returns an error, answer without it and say in one line that
-Float could not be read, with the reason it gave.
+If a resourcing tool returns an error, answer from UB alone and say in one
+line that staffing could not be read, with the reason it gave (its `code` and
+`hint`; RESOURCING_CAPACITY_OFF means capacity is not served yet, while
+`resourcing_allocations` may still answer who is on what).
 """
 
 

@@ -90,7 +90,6 @@ from .config import (
     ASK_CONTRACT,
     CRITIC_PARALLEL,
     EAGER_ADK_IMPORTS,
-    FLOAT_SOURCE,
     KNOWLEDGE_SOURCE,
     build_model,
     build_thinking_planner,
@@ -99,9 +98,8 @@ from .instruction_utils import with_current_date
 from .models import bind_model_call
 from .prompts import (
     EXECUTOR_INSTRUCTION,
-    FLOAT_GUIDANCE,
     HANDBOOK_GUIDANCE,
-    RUNN_GUIDANCE,
+    RESOURCING_GUIDANCE,
     TENANT_EXECUTOR_INSTRUCTION,
 )
 from .sandbox import (
@@ -112,14 +110,10 @@ from .sandbox import (
 )
 from .tenant import tenant_instruction
 from .tools import ALL_TOOLS
-from .tools.float import FLOAT_TOOLS
 from .tools.handbook import HANDBOOK_TOOLS
-from .tools.runn import RUNN_TOOLS
+from .tools.resourcing import RESOURCING_TOOLS
 
-# Float joins Runn only on an /ask engine that turns it on (config.FLOAT_SOURCE).
-FLOAT_ON = ASK_CONTRACT and FLOAT_SOURCE
-
-# The HR handbook likewise, only where config.KNOWLEDGE_SOURCE is on.
+# The HR handbook is a source only on an /ask engine that turns it on (config.KNOWLEDGE_SOURCE).
 KNOWLEDGE_ON = ASK_CONTRACT and KNOWLEDGE_SOURCE
 
 
@@ -214,8 +208,7 @@ executor_agent = Agent(
         sandbox_instruction(
             with_current_date(
                 EXECUTOR_INSTRUCTION
-                + (RUNN_GUIDANCE if ASK_CONTRACT else "")
-                + (FLOAT_GUIDANCE if FLOAT_ON else "")
+                + (RESOURCING_GUIDANCE if ASK_CONTRACT else "")
                 + (HANDBOOK_GUIDANCE if KNOWLEDGE_ON else "")
             ),
             role="executor",
@@ -233,13 +226,11 @@ executor_agent = Agent(
     # (EXECUTOR_THINKING_LEVEL, so the sandbox provenance can't drift from what
     # actually runs; a sandbox run overrides it per call in _before_model.)
     planner=build_thinking_planner(EXECUTOR_THINKING_LEVEL),
-    # Runn is a source only on the /ask engine (config.ASK_CONTRACT); every
-    # other engine is offered exactly today's tools.
-    # Float is offered only where FLOAT_SOURCE is on too, the HR handbook only
-    # where KNOWLEDGE_SOURCE is.
+    # Resourcing (Runn and Float) is a source only on the /ask engine
+    # (config.ASK_CONTRACT); every other engine is offered exactly today's tools.
+    # The HR handbook is offered only where KNOWLEDGE_SOURCE is on too.
     tools=ALL_TOOLS
-    + (RUNN_TOOLS if ASK_CONTRACT else [])
-    + (FLOAT_TOOLS if FLOAT_ON else [])
+    + (RESOURCING_TOOLS if ASK_CONTRACT else [])
     + (HANDBOOK_TOOLS if KNOWLEDGE_ON else []),
     # Reset the per-pass round + tool budgets at the start of each executor pass
     # (so critic-requested retries aren't born over budget). See _before_agent.

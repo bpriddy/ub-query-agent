@@ -32,8 +32,10 @@ from pydantic import BaseModel, Field, model_validator
 
 from .answer import AnswerPayload, Fact
 
-#: `knowledge` is the HR handbook UB relays from Drive (tools/handbook.py), reported
-#: `skipped` on an engine that doesn't offer it.
+# "runn" is resourcing's source (Runn is its only leg today). UB's /ask takes
+# it until UB #302's rename is used here, a separate change. `knowledge` is the
+# HR handbook UB relays from Drive (tools/handbook.py), reported `skipped` on an
+# engine that doesn't offer it.
 Source = Literal["ub", "runn", "workspace", "knowledge"]
 SOURCES: tuple[Source, ...] = ("ub", "runn", "workspace", "knowledge")
 

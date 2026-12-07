@@ -12,6 +12,7 @@ remaining exposures) lives in internal notes instead of this public log.
   preserved) and became the QA sandbox UI on Cloud Run behind IAP
   (`task-specs/sandbox-07`). A pointer README stays; `src/lib/sandbox.ts`
   there still mirrors `gub_agent/sandbox.py`.
+- **UB's field tiers (gcp-universal-backend#300):** a column UB withholds from the user is named in the tool's `withheld`, and the model says the user isn't allowed to see it. A `FIELD_NOT_PERMITTED` refusal is passed back with its fields and doesn't count as the source failing. The UB client now keeps an error's `details`.
 
 ## [Unreleased]
 
@@ -33,6 +34,56 @@ remaining exposures) lives in internal notes instead of this public log.
 - **Off by default (`KNOWLEDGE_SOURCE`)**, and only on the `/ask` engine
   (`ASK_CONTRACT`): off, the engine's tools and prompt are unchanged. Deploy
   UB with `/knowledge/search` and the `knowledge` source first.
+
+### Changed (2026-12-04) — resourcing tools match the old Runn tools; Float tools removed (#117)
+
+- **`resourcing_capacity` carries what `runn_capacity` gave**, from
+  resourcing's `/v1/capacity` (resourcing-aggregate#21): `confirmed_h`,
+  `tentative_h` and `available_if_tentative_drops_h` in each row and in the
+  totals (with `confirmed_pct`); `projects` (hours per project, largest
+  first, tentative marked); `leave`, `holidays` with their names (and the
+  window's `public_holidays`), `works` ("Mon-Thu 8h", from
+  `hoursByWeekday`), `contract_ends`, resourcing's `partTime`, and
+  the old flags (`part_time`, `on_leave_whole_window`,
+  `contract_ends_in_window`, …) and lists (`on_leave`, `part_time`, …).
+  Windows run to 190 days, and the prompt's default window is six months
+  again.
+- **`skill`** is back: `skills.contains` on the planners' people
+  (runn-resourcing-dashboard#13), stemmed as role is.
+- **Role falls back to the UB job title**: a person whose planner role
+  doesn't match but whose UB title does (joined by email, then unique name)
+  is included, marked `role_from: "ub_title"`. With an office, the office's
+  staff list is reused; without one, one `/org/query` on the title.
+- **Float tools removed** (`float_allocations`, `float_availability`,
+  `float_capacity`, `tools/float.py`, `FLOAT_SOURCE`, the Float prompt and
+  the eval's Float run): Float reaches `/ask` through resourcing as a leg
+  (rows with `source: "float"`), and UB removes `/relay/float`
+  (gcp-universal-backend#303). `capacity.py` keeps only UB's side and the
+  shared wording helpers.
+
+### Changed (2026-11-24) — staffing from resourcing, not the Runn relay (#117)
+
+- **`resourcing_allocations(person_email?, project_name?, start_date?,
+  end_date?)`** and **`resourcing_capacity(start, end, office?, role?,
+  team?, person?)`** replace `runn_allocations` and `runn_capacity`
+  (`gub_agent/tools/runn.py` is removed). They read UB's
+  `/relay/resourcing/*` (gcp-universal-backend#301) as the person, so UB
+  checks the "Resourcing reader" grant. Allocations join resourcing's blended
+  `assignments`, `projects` and `people` views by leg; a date range reads the
+  open-ended allocations apart (`end_date.is_null`) and merges them.
+  Capacity is resourcing's own (`/relay/resourcing/capacity`, at most 100
+  days); the agent no longer computes Runn capacity. Office still comes from
+  UB's staff directory, joined to the planner's people by email, then by
+  name, with a warning naming who could not be placed. Role and team are
+  `.contains` filters; the skill filter is gone (planners hold almost no
+  skills). Every result carries `sources`, each leg with its `as_of`, and the
+  prompt asks the answer to cite it.
+- **Errors are failed sources, not failed turns**: `RESOURCING_NO_GRANT`,
+  `RESOURCING_CAPACITY_OFF` (UB serves no capacity yet) and the other relay
+  codes come back with a `hint`. On the wire the source is still `runn`
+  until UB #302 renames it.
+- **Eval**: the fake UB serves `/relay/resourcing` over the Runn fixtures,
+  with capacity from the ground truth.
 
 ### Added (2026-11-21) — staffing capacity from Runn and Float
 
