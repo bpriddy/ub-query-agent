@@ -345,10 +345,13 @@ async def gub_post(
     path: str,
     body: dict,
     tool_context: Any | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict:
     """
     Make an authenticated POST request to the GUB backend.
     Returns the parsed JSON response, or an error dict on HTTP failure.
+    `extra_headers` adds per-call headers (the handbook relay's
+    X-Workspace-Token); they never replace Authorization or X-App-Scope.
     """
     state = _state_of_tool_context(tool_context)
     require_app_scope(state)  # before ANY GUB call, the token exchange included
@@ -359,7 +362,7 @@ async def gub_post(
     try:
         resp = await client.post(
             f"{GUB_BASE_URL}{path}",
-            headers={"Authorization": f"Bearer {jwt}", **scope_headers},
+            headers={**(extra_headers or {}), "Authorization": f"Bearer {jwt}", **scope_headers},
             json=body,
         )
         resp.raise_for_status()

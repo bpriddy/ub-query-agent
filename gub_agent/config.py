@@ -512,6 +512,21 @@ EVIDENCE_ROWS_EVENT: bool = os.environ.get("EVIDENCE_ROWS_EVENT", "0").lower() i
 # import.
 ASK_CONTRACT: bool = os.environ.get("ASK_CONTRACT", "0").lower() in ("1", "true", "yes")
 
+# The HR handbook as a /ask source (tools/handbook.py): passages UB's
+# /relay/handbook/search reads from Drive as the person, with the Google token
+# this service mints into temp:workspace_token (so it needs a grant with
+# drive.readonly; query_service/connect.py asks for it). Offered only on the
+# /ask engine (ASK_CONTRACT) and only when on: turn it on once UB serves the
+# relay in that environment (HANDBOOK_RELAY_CONFIG set) and knows the
+# `knowledge` source; deploy UB first, or an older UB reads a handbook fact as
+# a UB one. Off, the default, the engine's tools and prompt are unchanged.
+# Read at import.
+KNOWLEDGE_SOURCE: bool = os.environ.get("KNOWLEDGE_SOURCE", "0").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
 # Workspace as a /ask source (gub-agent#90, agents/workspace.py): Gemini
 # Enterprise's streamAssist, called as the person with the token the query
 # agent service puts in `temp:workspace_token`. WORKSPACE_ENGINE is the Gemini

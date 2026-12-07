@@ -90,6 +90,7 @@ from .config import (
     ASK_CONTRACT,
     CRITIC_PARALLEL,
     EAGER_ADK_IMPORTS,
+    KNOWLEDGE_SOURCE,
     build_model,
     build_thinking_planner,
 )
@@ -97,6 +98,7 @@ from .instruction_utils import with_current_date
 from .models import bind_model_call
 from .prompts import (
     EXECUTOR_INSTRUCTION,
+    HANDBOOK_GUIDANCE,
     RESOURCING_GUIDANCE,
     TENANT_EXECUTOR_INSTRUCTION,
 )
@@ -108,7 +110,11 @@ from .sandbox import (
 )
 from .tenant import tenant_instruction
 from .tools import ALL_TOOLS
+from .tools.handbook import HANDBOOK_TOOLS
 from .tools.resourcing import RESOURCING_TOOLS
+
+# The HR handbook is a source only on an /ask engine that turns it on (config.KNOWLEDGE_SOURCE).
+KNOWLEDGE_ON = ASK_CONTRACT and KNOWLEDGE_SOURCE
 
 
 def _before_agent(callback_context):
@@ -200,7 +206,11 @@ executor_agent = Agent(
     # text unchanged (gub_agent/tenant.py).
     instruction=tenant_instruction(
         sandbox_instruction(
-            with_current_date(EXECUTOR_INSTRUCTION + (RESOURCING_GUIDANCE if ASK_CONTRACT else "")),
+            with_current_date(
+                EXECUTOR_INSTRUCTION
+                + (RESOURCING_GUIDANCE if ASK_CONTRACT else "")
+                + (HANDBOOK_GUIDANCE if KNOWLEDGE_ON else "")
+            ),
             role="executor",
         ),
         # A tenant turn swaps the agency-wide persona and capability text for
@@ -218,7 +228,10 @@ executor_agent = Agent(
     planner=build_thinking_planner(EXECUTOR_THINKING_LEVEL),
     # Resourcing (Runn and Float) is a source only on the /ask engine
     # (config.ASK_CONTRACT); every other engine is offered exactly today's tools.
-    tools=ALL_TOOLS + (RESOURCING_TOOLS if ASK_CONTRACT else []),
+    # The HR handbook is offered only where KNOWLEDGE_SOURCE is on too.
+    tools=ALL_TOOLS
+    + (RESOURCING_TOOLS if ASK_CONTRACT else [])
+    + (HANDBOOK_TOOLS if KNOWLEDGE_ON else []),
     # Reset the per-pass round + tool budgets at the start of each executor pass
     # (so critic-requested retries aren't born over budget). See _before_agent.
     before_agent_callback=_before_agent,
