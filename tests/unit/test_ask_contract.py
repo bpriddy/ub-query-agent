@@ -341,7 +341,7 @@ async def test_a_rundown_the_gate_accepted_is_not_rejected_on_the_way_out():
 
 # ── the HR handbook (tools/handbook.py) ──────────────────────────────────────
 
-DOC = "0190f5c2-0000-7000-8000-000000000001"
+DOC = "1AbCdEfGhIjKlMnOpQrStUvWxYz012345"  # a Drive file id
 
 
 def _handbook_index(invocation_id: str, passage: dict) -> dict:
@@ -356,8 +356,6 @@ PASSAGE = {
     "document_id": DOC,
     "title": "Leave policy",
     "office": "New York",
-    "folder": "NYC",
-    "where": "p. 2",
     "text": "What the policy says.",
     "link": "https://docs.example/1AbC",
 }
@@ -410,11 +408,11 @@ def test_a_handbook_failure_is_a_failed_source_not_a_failed_turn():
     log.called("search_hr_handbook")
     log.answered(
         "search_hr_handbook",
-        {"error": True, "status": 403, "code": "KNOWLEDGE_NO_GRANT", "message": "No grant"},
+        {"error": True, "status": 401, "code": "WORKSPACE_NOT_CONNECTED", "message": "Connect"},
     )
     report = log.reports()["knowledge"]
     assert report.status == "error"
-    assert report.error is not None and report.error.code == "KNOWLEDGE_NO_GRANT"
+    assert report.error is not None and report.error.code == "WORKSPACE_NOT_CONNECTED"
 
 
 def test_a_handbook_fact_needs_a_ref():

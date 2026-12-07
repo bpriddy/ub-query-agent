@@ -74,6 +74,10 @@ logger = logging.getLogger(__name__)
 
 AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 ASSIST_SCOPE = "https://www.googleapis.com/auth/discoveryengine.assist.readwrite"
+#: Lets UB's handbook relay search and read the HR handbook in Drive as the
+#: person (UB #277). Optional: a grant without it still serves Workspace.
+DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+CONNECT_SCOPES = (ASSIST_SCOPE, DRIVE_READONLY_SCOPE)
 IDENTITY_SCOPES = ("openid", "email")
 
 STATE_COOKIE = "qa_connect_state"
@@ -254,7 +258,7 @@ async def start(request: Request, intent: str = "connect") -> Response:
     if intent not in INTENTS:
         intent = "connect"
     nonce = secrets.token_urlsafe(24)
-    scopes = [*IDENTITY_SCOPES, ASSIST_SCOPE] if intent == "connect" else list(IDENTITY_SCOPES)
+    scopes = [*IDENTITY_SCOPES, *CONNECT_SCOPES] if intent == "connect" else list(IDENTITY_SCOPES)
     params = {
         "client_id": s.google_client_id,
         "redirect_uri": s.callback_url,
@@ -337,7 +341,7 @@ async def callback(
                 request.app.state.cipher,
                 caller.person_id,
                 refresh_token,
-                [ASSIST_SCOPE],
+                [scope for scope in CONNECT_SCOPES if scope in granted],
                 s.google_client_id,
             )
             logger.info("connect.grant stored")

@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .answer import AnswerPayload, Fact
 
-#: `knowledge` is the HR handbook UB indexes (tools/handbook.py), reported
+#: `knowledge` is the HR handbook UB relays from Drive (tools/handbook.py), reported
 #: `skipped` on an engine that doesn't offer it.
 Source = Literal["ub", "runn", "workspace", "knowledge"]
 SOURCES: tuple[Source, ...] = ("ub", "runn", "workspace", "knowledge")
@@ -48,7 +48,7 @@ class Ref(BaseModel):
     """A Workspace item a fact was read from: a document, a mail or Chat
     thread, an event. `id` is Google's; the title is for display, and `uri`
     opens the item for someone who can see it. A handbook fact's ref is the
-    document its passage came from: `type="document"`, UB's document id."""
+    document its passage came from: `type="document"`, the Drive file id."""
 
     type: str
     id: str

@@ -540,23 +540,29 @@ HANDBOOK_GUIDANCE = """
 
 ## The HR handbook
 
-`search_hr_handbook` searches the agency's HR handbook: employee policies and
-guides (benefits, time off and leave, holidays, perks, expenses, remote work,
-the code of conduct, onboarding, HR systems). Use it when the question is
-about how something works for employees. UB's records stay the authority for
-accounts, campaigns and people.
+`search_hr_handbook` searches the agency's HR handbook in Drive, as the
+person: employee policies and guides (benefits, time off and leave, holidays,
+perks, expenses, remote work, the code of conduct, onboarding, HR systems).
+Use it when the question is about how something works for employees. UB's
+records stay the authority for accounts, campaigns and people.
 
-Policies differ by office, and every passage says which office it is for, or
-"all offices". When UB's staff record gives the person's office, answer from
-that office's passages and the all-offices ones. When it doesn't, or the
-offices differ, give each office's answer under its own name; never merge
-two offices' rules into one.
+The search matches words, not meaning. Pass the subject in a few plain words
+a policy would use ("holiday allowance", not the whole question), and up to
+three `alternatives` in other words ("annual leave", "PTO", "vacation"). When
+UB's staff record gives the person's office, pass it as `office`.
 
-Search one subject per call, in plain words, and at most twice a turn. Cite
-the passage rows you use and name each document by its title. Say what a
-passage says; never add to it, and never advise on one person's own case:
-for that, point them to their local Talent team. An empty result means the
-handbook doesn't cover it: say so plainly. If the tool returns an error,
+Policies differ by office, and every passage says which office it is for;
+"Global" applies to every office. When you know the person's office, answer
+from that office's passages and the Global ones. When you don't, or the
+offices differ, give each office's answer under its own name; never merge two
+offices' rules into one.
+
+Search one subject per call, at most twice a turn. Cite the passage rows you
+use and name each document by its title. Say what a passage says; never add to
+it, and never advise on one person's own case: for that, point them to their
+local Talent team. If `unreadable` names a document that looks relevant, say
+it exists and that it couldn't be read. Empty results mean the handbook
+doesn't cover it in those words: say so plainly. If the tool returns an error,
 answer without it and say in one line that the handbook could not be read,
 with the reason it gave.
 """
