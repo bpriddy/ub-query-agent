@@ -32,8 +32,10 @@ from pydantic import BaseModel, Field, model_validator
 
 from .answer import AnswerPayload, Fact
 
-Source = Literal["ub", "runn", "workspace"]
-SOURCES: tuple[Source, ...] = ("ub", "runn", "workspace")
+#: `knowledge` is the HR handbook UB relays from Drive (tools/handbook.py), reported
+#: `skipped` on an engine that doesn't offer it.
+Source = Literal["ub", "runn", "workspace", "knowledge"]
+SOURCES: tuple[Source, ...] = ("ub", "runn", "workspace", "knowledge")
 
 SourceStatus = Literal["ok", "error", "timeout", "skipped"]
 
@@ -45,7 +47,8 @@ PROGRESS_MAX_CHARS = 160
 class Ref(BaseModel):
     """A Workspace item a fact was read from: a document, a mail or Chat
     thread, an event. `id` is Google's; the title is for display, and `uri`
-    opens the item for someone who can see it."""
+    opens the item for someone who can see it. A handbook fact's ref is the
+    document its passage came from: `type="document"`, the Drive file id."""
 
     type: str
     id: str
@@ -64,8 +67,8 @@ class AskFact(Fact):
 
     @model_validator(mode="after")
     def _workspace_has_ref(self) -> AskFact:
-        if self.source == "workspace" and self.ref is None:
-            raise ValueError("a workspace fact needs a ref (the item it was read from)")
+        if self.source in ("workspace", "knowledge") and self.ref is None:
+            raise ValueError(f"a {self.source} fact needs a ref (the item it was read from)")
         return self
 
 

@@ -45,7 +45,10 @@ logger = logging.getLogger("query_service")
 ASK_AUTHOR = "ask"
 PROGRESS_KEY = "progress"
 ASK_ANSWER_KEY = "ask_answer"
-SOURCES = ("ub", "runn", "workspace")
+#: Every `/ask` source, as gub_agent/schemas/ask.py SOURCES (this service
+#: doesn't import gub_agent; tests/unit/test_query_service_sources.py keeps
+#: the two equal).
+SOURCES = ("ub", "runn", "workspace", "knowledge")
 REUSE_NOTICE = {
     "code": "WORKSPACE_CONNECTION_REUSED",
     "message": "Using your existing Gemini Enterprise connection.",
@@ -260,7 +263,8 @@ async def _workspace_extras(
 ) -> bool:
     """What only this service knows about Workspace, added to the answer:
 
-    - the connect page's link on WORKSPACE_NOT_CONNECTED, from this
+    - the connect page's link on WORKSPACE_NOT_CONNECTED (Workspace's, and the
+      HR handbook's, which reads Drive with the same grant), from this
       service's own config, so the link and the page are one environment's;
     - the one-time reuse notice (#93), when this turn used the person's
       grant and Workspace answered.
@@ -268,10 +272,12 @@ async def _workspace_extras(
     Returns whether the notice was added. A failure here never costs the
     answer."""
     try:
-        ws = (answer.get("sources") or {}).get("workspace") or {}
-        error = ws.get("error") or {}
-        if error.get("code") == "WORKSPACE_NOT_CONNECTED" and settings.connect_url:
-            error["link"] = settings.connect_url
+        sources = answer.get("sources") or {}
+        ws = sources.get("workspace") or {}
+        for source in ("workspace", "knowledge"):
+            error = (sources.get(source) or {}).get("error") or {}
+            if error.get("code") == "WORKSPACE_NOT_CONNECTED" and settings.connect_url:
+                error["link"] = settings.connect_url
         if WORKSPACE_TOKEN_KEY in state_delta and ws.get("status") == "ok":
             if await claim_reuse_notice(pool, caller.person_id, caller.app_id):
                 answer["notices"] = [*(answer.get("notices") or []), REUSE_NOTICE]

@@ -27,8 +27,9 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 
+from gub_agent.schemas.ask import SOURCES
 from query_service.app import create_app
-from query_service.connect import ASSIST_SCOPE, STATE_COOKIE
+from query_service.connect import ASSIST_SCOPE, DRIVE_READONLY_SCOPE, STATE_COOKIE
 from query_service.grants import put_grant
 
 from .conftest import (
@@ -79,7 +80,7 @@ async def test_start_asks_google_for_the_assist_scope_with_the_existing_client(s
     )
     assert query["client_id"] == [CLIENT_ID]
     assert query["redirect_uri"] == [f"{PUBLIC}/connect/callback"]
-    assert query["scope"][0].split() == ["openid", "email", ASSIST_SCOPE]
+    assert query["scope"][0].split() == ["openid", "email", ASSIST_SCOPE, DRIVE_READONLY_SCOPE]
     assert query["access_type"] == ["offline"] and query["prompt"] == ["consent"]
     assert "include_granted_scopes" not in query
     # The state is not readable from the cookie: it is sealed.
@@ -92,6 +93,7 @@ async def test_start_asks_google_for_the_assist_scope_with_the_existing_client(s
 async def test_manage_signs_in_without_asking_for_the_grant(service):
     query = await _start(service, "manage")
     assert ASSIST_SCOPE not in query["scope"][0]
+    assert DRIVE_READONLY_SCOPE not in query["scope"][0]
     assert "access_type" not in query
 
 
@@ -105,7 +107,7 @@ async def test_a_consent_stores_the_grant_under_the_person_ub_names(service):
     assert resp.status_code == 303
     assert resp.headers["location"] == f"{PUBLIC}/connect?result=connected"
     row = await _grant(service, "person-ub-7")
-    assert row["scopes"] == [ASSIST_SCOPE]
+    assert row["scopes"] == [ASSIST_SCOPE]  # Drive was not granted
     assert row["client_id"] == CLIENT_ID
     assert b"connected-refresh-token" not in row["refresh_token_ciphertext"]
     # The code went to Google with the client and the same redirect URI.
@@ -131,6 +133,14 @@ async def test_a_missing_or_wrong_state_is_refused(service, state):
     assert resp.headers["location"].endswith("result=expired")
     assert service.google.code_calls == []
     assert await _grant(service) is None
+
+
+async def test_a_consent_with_drive_stores_both_scopes(service):
+    service.google.granted_scope = f"openid email {ASSIST_SCOPE} {DRIVE_READONLY_SCOPE}"
+    resp = await _connect(service)
+    assert resp.headers["location"] == f"{PUBLIC}/connect?result=connected"
+    row = await _grant(service, service.google.person)
+    assert row["scopes"] == [ASSIST_SCOPE, DRIVE_READONLY_SCOPE]
 
 
 async def test_a_forged_or_foreign_state_cookie_is_refused(service):
@@ -247,7 +257,8 @@ async def test_the_api_shows_and_deletes_the_persons_own_connection(service):
 
 
 def _workspace_ok(service) -> None:
-    sources = {s: {"status": "skipped"} for s in ("ub", "runn")} | {"workspace": {"status": "ok"}}
+    sources = {s: {"status": "skipped"} for s in SOURCES if s != "workspace"}
+    sources["workspace"] = {"status": "ok"}
     service.engine.script = [ask_event({"ask_answer": answer(sources=sources)})]
 
 
@@ -287,7 +298,7 @@ async def test_no_notice_when_workspace_did_not_answer(service):
 
 
 async def test_not_connected_carries_this_services_connect_link(service):
-    sources = {s: {"status": "skipped"} for s in ("ub", "runn")} | {
+    sources = {s: {"status": "skipped"} for s in SOURCES if s != "workspace"} | {
         "workspace": {
             "status": "error",
             "error": {"code": "WORKSPACE_NOT_CONNECTED", "message": "Connect.", "link": None},
@@ -296,6 +307,19 @@ async def test_not_connected_carries_this_services_connect_link(service):
     service.engine.script = [ask_event({"ask_answer": answer(sources=sources)})]
     events = parse_sse((await ask(service, ub_token())).text)
     assert events[-1][1]["sources"]["workspace"]["error"]["link"] == f"{PUBLIC}/connect"
+
+
+async def test_the_handbook_not_connected_carries_the_same_link(service):
+    # The handbook reads Drive with the same grant (UB's /relay/handbook).
+    sources = {s: {"status": "skipped"} for s in SOURCES if s != "knowledge"} | {
+        "knowledge": {
+            "status": "error",
+            "error": {"code": "WORKSPACE_NOT_CONNECTED", "message": "Connect.", "link": None},
+        }
+    }
+    service.engine.script = [ask_event({"ask_answer": answer(sources=sources)})]
+    events = parse_sse((await ask(service, ub_token())).text)
+    assert events[-1][1]["sources"]["knowledge"]["error"]["link"] == f"{PUBLIC}/connect"
 
 
 # ── not set up ───────────────────────────────────────────────────────────────
