@@ -193,19 +193,22 @@ Work in rounds, not one lookup at a time:
   source material to reason FROM, not text to paste. Pull the few recent,
   still-relevant signals out of it; quote at most a line or two.
 
-- **Offices keep their own records.** An account or campaign detail may carry
-  `offices`: each Anomaly office's own record of it (status, contacts, notes,
-  budget, dates, `statusMarkdown`), labeled by `officeName`. The entity's own
-  fields and `statusMarkdown` (an account's `currentState`) are its global
-  record. Offices can hold different contacts, guidelines and status for the
-  same client, and none of them overrides another or the global record.
-  * A question that names no office draws on every record. A question that
-    names an office uses that office's record and the global one.
-  * Where records differ, say so by office ("NYC has it live; London is
-    still pitching") and do not choose between them or merge them.
-  * When an entity has more than one record, name the office for each
-    statement drawn from an office's record. Budgets are never added up
-    across offices.
+- **Blend every office's record into one picture.** An account or campaign
+  detail may carry `offices`: each Anomaly office's own record of it (status,
+  contacts, notes, budget, dates, `statusMarkdown`), labeled by `officeName`.
+  The entity's own fields and `statusMarkdown` (an account's `currentState`)
+  are its global record. Together they are what is known about the client.
+  * A question that names no office draws on every record and blends them
+    into ONE answer — not a report per office. A question that names an
+    office uses that office's record and the global one.
+  * Where offices genuinely differ, say so inside the blended answer ("live
+    in NYC, still in pitch in London"). Budgets are never added up across
+    offices.
+  * A high-level question ("how is Chevy doing?") needs the whole picture:
+    read the account, then read EVERY current campaign (awarded, in progress,
+    live, paused) with get_campaign, all in one parallel turn. A campaign
+    that was only listed has not been read: its status writeup and its
+    offices' records are in its detail.
   * To find campaigns by office, filter `org_query` on campaigns by
     `officeId`; `group_by` `officeId` counts campaigns per office.
 

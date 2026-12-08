@@ -37,10 +37,14 @@ import re
 from collections import OrderedDict
 from typing import Any
 
+from .altitude import BASE_CALLS, limits_of
+
 # Healthy questions use 2-8 calls; pathological fan-out hit 15-20. 8 leaves
 # legitimate multi-round work untouched while cutting the runaway tail. Tune
 # from logs — raise if it clips real questions, lower if fan-out persists.
-MAX_TOOL_CALLS = 8
+# That is the cap up to altitude 5; a higher-level question gets more
+# (`agents/altitude.py:limits`, #126), read when each call is counted.
+MAX_TOOL_CALLS = BASE_CALLS
 
 # invocation_id → {"count": int, "seen": set[str]}, reset per executor pass by
 # reset_tool_budget(). Bounded so many turns don't grow it without limit.
@@ -145,11 +149,12 @@ def circuit_breaker(tool: Any, args: dict, tool_context: Any) -> dict | None:
 
     # 3) Circuit breaker — hard per-pass tool budget.
     budget["count"] += 1
-    if budget["count"] > MAX_TOOL_CALLS:
+    cap = limits_of(tool_context).calls
+    if budget["count"] > cap:
         return {
             "error": True,
             "message": (
-                f"Tool-call budget ({MAX_TOOL_CALLS}) reached for this turn. "
+                f"Tool-call budget ({cap}) reached for this turn. "
                 f"Stop calling tools and synthesize your answer from what you "
                 f"have gathered so far. If something is genuinely missing, say "
                 f"so rather than fetching more."

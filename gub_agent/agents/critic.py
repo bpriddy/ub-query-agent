@@ -71,6 +71,7 @@ from ..sandbox import (
     sandbox_instruction,
 )
 from ..tenant import label_of, tenant_instruction
+from .altitude import altitude_of, limits_of
 from .context_pruning import (
     strip_prior_turn_tool_parts,
     strip_prior_turn_tool_text,
@@ -163,6 +164,72 @@ def _tools_called_this_turn(ctx: ReadonlyContext) -> set[str]:
     return names
 
 
+#: The campaign statuses that make a campaign CURRENT for the coverage gap
+#: (#126): work that is under way or about to be. Pitch, ended and lost are
+#: history or hope, not how a client is doing now.
+CURRENT_CAMPAIGN_STATUSES = frozenset({"awarded", "in_progress", "live", "paused"})
+#: The most gap entries named in the critic's facts; the rest are counted.
+_GAP_NAMES_SHOWN = 20
+
+
+def _unfetched_current_campaigns(ctx: ReadonlyContext) -> list[tuple[str, str]]:
+    """The current campaigns this turn SAW but never read in detail (#126).
+
+    Seen: listed in a `get_account_overview` result (its `campaigns`).
+    Read: the subject of a `get_campaign` call this turn. A campaign's detail
+    is what carries its status writeup and every office's record, so at a
+    high altitude an assessment that skipped it is a gap, not a choice.
+    Returns (id, name) pairs in the order they were seen.
+    """
+    seen: dict[str, str] = {}
+    read: set[str] = set()
+    for event in ctx.session.events:
+        if event.invocation_id != ctx.invocation_id or event.author != AGENT_NAME:
+            continue
+        parts = event.content.parts if event.content and event.content.parts else []
+        for part in parts:
+            call = getattr(part, "function_call", None)
+            if call is not None and call.name == "get_campaign":
+                campaign_id = (call.args or {}).get("campaign_id")
+                if isinstance(campaign_id, str):
+                    read.add(campaign_id)
+            response = getattr(part, "function_response", None)
+            if response is None or response.name != "get_account_overview":
+                continue
+            body = response.response if isinstance(response.response, dict) else {}
+            for row in body.get("campaigns") or []:
+                if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                    continue
+                if str(row.get("status") or "").lower() in CURRENT_CAMPAIGN_STATUSES:
+                    seen.setdefault(row["id"], str(row.get("name") or row["id"]))
+    return [(cid, name) for cid, name in seen.items() if cid not in read]
+
+
+def _coverage_facts(ctx: ReadonlyContext) -> str:
+    """The altitude score and the coverage gap, as the critic's facts (#126)."""
+    score = altitude_of(ctx)
+    lines = [
+        f"ALTITUDE: {score}/10 — how high-level the question is (1 = one value "
+        "of one record, 10 = the agency as a whole)."
+    ]
+    gap = _unfetched_current_campaigns(ctx)
+    if not gap:
+        lines.append(
+            "CURRENT CAMPAIGNS NOT READ IN DETAIL: none — every current campaign "
+            "this turn listed was read with get_campaign, or none was listed."
+        )
+    else:
+        shown = ", ".join(f"{name} ({cid})" for cid, name in gap[:_GAP_NAMES_SHOWN])
+        more = len(gap) - _GAP_NAMES_SHOWN
+        lines.append(
+            f"CURRENT CAMPAIGNS NOT READ IN DETAIL: {len(gap)} — {shown}"
+            + (f", and {more} more" if more > 0 else "")
+            + ". Listed by an account read this turn but never fetched with "
+            "get_campaign, so their status writeups and office records were not seen."
+        )
+    return "\n".join(lines)
+
+
 #: The tools whose empty result has no independent second route: Drive file
 #: NAMES are all that is indexed, so a different query cannot find the file
 #: (prompts/critic.py, the which-file line).
@@ -205,7 +272,8 @@ def _critic_instruction(ctx: ReadonlyContext) -> str:
         f"{CRITIC_INSTRUCTION}\n\n"
         f"{current_date_note()}\n\n"
         "## Deterministic facts (computed for you — not your judgement)\n"
-        f"{tool_fact}"
+        f"{tool_fact}\n"
+        f"{_coverage_facts(ctx)}"
     )
 
 
@@ -436,7 +504,9 @@ def _is_final_pass(agent: BaseAgent, ctx: InvocationContext) -> bool:
         loop = loop.parent_agent
     if loop is None or loop.max_iterations is None:
         return False
-    return _passes_judged(ctx) + 1 >= loop.max_iterations
+    # The loop's bound is the highest any turn may have; this turn's own is set
+    # by how high-level the question is (agents/altitude.py, #126).
+    return _passes_judged(ctx) + 1 >= min(loop.max_iterations, limits_of(ctx).passes)
 
 
 def _settles_in_code(payload: object) -> bool:
@@ -706,7 +776,11 @@ class EscalateIfSufficient(BaseAgent):
         elif verdict is not None:
             sufficient = bool(getattr(verdict, "sufficient", False))
 
-        if sufficient:
+        # The pass cap for THIS turn (#126): the loop allows the most any turn
+        # may have, so a turn whose own ceiling is lower ends here once it has
+        # run that many judged passes — whatever the verdict, and whether or
+        # not the final pass was skipped in code (CRITIC_SKIP_FINAL_PASS).
+        if sufficient or _passes_judged(ctx) >= limits_of(ctx).passes:
             yield Event(
                 invocation_id=ctx.invocation_id,
                 author=self.name,

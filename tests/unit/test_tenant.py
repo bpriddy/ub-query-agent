@@ -209,10 +209,12 @@ from gub_agent.prompts import (  # noqa: E402
 # Re-pinned 2026-11-18 (critic only): a "none" answer needs a second search (#102).
 # Re-pinned 2026-11-21 (executor, critic): concept questions go to similar_ideas (D40).
 # Re-pinned 2026-12-08 (executor): offices keep their own records (UB D48, #119).
+# Re-pinned 2026-12-08 (executor, router, critic): altitude score; blend office
+# records; the critic's bar slides with altitude (#126).
 _BASE_SHA = {
-    "executor": "5c3d1a2784d0a8501d613d83ccd35234f312fef2c2e16ff8850d134f4ac11d2b",
-    "router": "4f1cd2536b86bcd705e72173479e5c855fe9a5f060be5cf660f3de8095a0b33e",
-    "critic": "57b3fcd1f04aac1f9b3a8b9268327b7b833098515793a4445bf051d647c21291",
+    "executor": "9168af62c328868bead23a00947dafb4e506354d3108e7439a8321dda738f8f0",
+    "router": "ef7d3a93bbc675c2b4c6b07e33920bb045cb79911c3c3ec98bfb4136819dd828",
+    "critic": "3179490af4e120c1b5816b3499946520826a6936a757ffddb8876da1f9d53f1e",
 }
 _SCOPE = "## Scope — decide first"
 

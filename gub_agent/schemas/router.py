@@ -130,6 +130,13 @@ class RouterDecision(BaseModel):
 
     intent: Intent
     confidence: float = Field(ge=0.0, le=1.0)
+    # How high-level the question is, 1-10 (#126): how much of the business it
+    # asks the agent to hold in view. Sets the deep path's ceiling and the
+    # critic's bar (`agents/altitude.py`). Optional and unbounded HERE on
+    # purpose: a score out of range must not fail the whole decision (that
+    # would cost the fast path), so code clamps it, and a missing one is the
+    # default — the limits every question had before.
+    altitude: int | None = None
     # As the user wrote it. NOT resolved — see the module docstring.
     entity_surface: str | None = None
     # Copied from the bot's "User selected …" / "Best guess: …" prefix, never
