@@ -24,6 +24,7 @@ async def org_query(
     aggregate: dict | None = None,
     limit: int | None = None,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Execute a structured query against GUB org data. THE preferred tool for
@@ -237,6 +238,9 @@ async def org_query(
         group_by: List of fields to group rows by. Optional.
         aggregate: Map of output-name -> {op, field?}. Optional.
         limit: Max rows to return (default 50, max 100). Optional.
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         {results: [...], total: int, truncated: bool}

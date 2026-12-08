@@ -90,8 +90,11 @@ def circuit_breaker(tool: Any, args: dict, tool_context: Any) -> dict | None:
     tool_name = getattr(tool, "name", str(tool))
 
     # 1) Loop detection — identical (tool, args) already issued this pass.
+    # `purpose` is the progress line's "why" (#126), not part of the call: the
+    # same read with a reworded purpose is still a repeat.
+    call_args = {k: v for k, v in args.items() if k != "purpose"}
     key = hashlib.md5(
-        f"{tool_name}:{json.dumps(args, sort_keys=True, default=str)}".encode()
+        f"{tool_name}:{json.dumps(call_args, sort_keys=True, default=str)}".encode()
     ).hexdigest()
     if key in budget["seen"]:
         return {

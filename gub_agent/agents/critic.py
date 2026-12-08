@@ -172,7 +172,7 @@ CURRENT_CAMPAIGN_STATUSES = frozenset({"awarded", "in_progress", "live", "paused
 _GAP_NAMES_SHOWN = 20
 
 
-def _unfetched_current_campaigns(ctx: ReadonlyContext) -> list[tuple[str, str]]:
+def unfetched_current_campaigns(ctx: ReadonlyContext) -> list[tuple[str, str]]:
     """The current campaigns this turn SAW but never read in detail (#126).
 
     Seen: listed in a `get_account_overview` result (its `campaigns`).
@@ -212,7 +212,7 @@ def _coverage_facts(ctx: ReadonlyContext) -> str:
         f"ALTITUDE: {score}/10 — how high-level the question is (1 = one value "
         "of one record, 10 = the agency as a whole)."
     ]
-    gap = _unfetched_current_campaigns(ctx)
+    gap = unfetched_current_campaigns(ctx)
     if not gap:
         lines.append(
             "CURRENT CAMPAIGNS NOT READ IN DETAIL: none — every current campaign "

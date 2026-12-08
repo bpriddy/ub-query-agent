@@ -25,6 +25,7 @@ async def find_staff_for_resourcing(
     featured_only: bool = False,
     limit: int = 10,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Find staff members who match a resourcing brief.
@@ -53,6 +54,9 @@ async def find_staff_for_resourcing(
         status: Employment status — "active" (default), "former", or "leave"
         featured_only: Only return staff where the matched metadata entry is featured/highlighted
         limit: Maximum results (1–50, default 10)
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with 'count' and 'staff' list. Each staff entry includes profile,
@@ -81,6 +85,7 @@ async def find_staff_for_resourcing(
 async def get_staff_profile(
     staff_id: str,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Get the complete profile of a staff member including all metadata.
@@ -94,6 +99,9 @@ async def get_staff_profile(
 
     Args:
         staff_id: The UUID of the staff member
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with full staff profile and a 'metadata' list of entries.
@@ -129,6 +137,7 @@ async def search_staff(
     status: str = "active",
     limit: int = 20,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Search for staff members by name, title, email, or department.
@@ -145,6 +154,9 @@ async def search_staff(
         query: Text matched against names, titles, emails, and departments
         status: "active" (default), "former", "leave" — or omit for active only
         limit: Maximum results (default 20)
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with 'staff' list and pagination metadata.

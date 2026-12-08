@@ -28,7 +28,7 @@ from gub_agent.agents.circuit_breaker import circuit_breaker, reset_tool_budget
 from gub_agent.agents.critic import (
     EscalateIfSufficient,
     _coverage_facts,
-    _unfetched_current_campaigns,
+    unfetched_current_campaigns,
 )
 from gub_agent.agents.round_limiter import reset_rounds, round_limit
 from gub_agent.config import AGENT_NAME
@@ -201,12 +201,12 @@ def _read(inv: str, campaign_id: str) -> SimpleNamespace:
 def test_the_gap_is_the_current_campaigns_listed_but_never_read():
     inv = "gap-1"
     ctx = _ctx(inv, 9, [_overview(inv), _read(inv, "c-live")])
-    assert _unfetched_current_campaigns(ctx) == [("c-aw", "Truck Launch"), ("c-paused", "Equinox")]
+    assert unfetched_current_campaigns(ctx) == [("c-aw", "Truck Launch"), ("c-paused", "Equinox")]
 
 
 def test_another_turns_events_are_not_this_turns_gap():
     ctx = _ctx("gap-2", 9, [_overview("earlier-turn")])
-    assert _unfetched_current_campaigns(ctx) == []
+    assert unfetched_current_campaigns(ctx) == []
 
 
 def test_the_facts_carry_the_score_and_name_the_gap():

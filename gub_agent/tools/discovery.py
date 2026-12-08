@@ -18,7 +18,7 @@ from typing import Any
 from ._client import gub_get
 
 
-async def find(query: str, tool_context: Any = None) -> dict:
+async def find(query: str, tool_context: Any = None, purpose: str = "") -> dict:
     """
     Discover WHAT a named thing is by fuzzy-matching it across every kind of org
     entity at once — accounts, campaigns, campaign pieces, ideas, and staff —
@@ -41,6 +41,9 @@ async def find(query: str, tool_context: Any = None) -> dict:
 
     Args:
         query: The name or phrase the user mentioned.
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         A list of hits, each { type, id, name, similarity, parentId }, ranked by
@@ -51,7 +54,7 @@ async def find(query: str, tool_context: Any = None) -> dict:
     return await gub_get("/org/search", tool_context, q=query)
 
 
-async def get_piece(piece_id: str, tool_context: Any = None) -> dict:
+async def get_piece(piece_id: str, tool_context: Any = None, purpose: str = "") -> dict:
     """
     Get a campaign piece — a distinct thing the campaign produced or is producing
     (a commercial, social series, tool, activation) — bundled with its
@@ -67,6 +70,9 @@ async def get_piece(piece_id: str, tool_context: Any = None) -> dict:
     Args:
         piece_id: The UUID of the piece (from find / org_query / a campaign's
             piece stubs).
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict { piece, campaign }. `piece.statusMarkdown` is the piece's full
@@ -83,6 +89,7 @@ async def list_ideas(
     until: str | None = None,
     limit: int = 50,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Search the IDEAS memory — the agency's institutional record of pitched
@@ -111,6 +118,9 @@ async def list_ideas(
         since: ISO date (YYYY-MM-DD) lower bound on pitchedAt.
         until: ISO date (YYYY-MM-DD) upper bound on pitchedAt.
         limit: Max ideas to return (default 50).
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         A list of ideas, each { id, name, facets, pitchedAt, accountName,
@@ -128,13 +138,16 @@ async def list_ideas(
     )
 
 
-async def get_idea(idea_id: str, tool_context: Any = None) -> dict:
+async def get_idea(idea_id: str, tool_context: Any = None, purpose: str = "") -> dict:
     """
     Get a single idea (a pitched creative concept) by id — the detail path after
     `find` resolves a name to an idea.
 
     Args:
         idea_id: The UUID of the idea (from find).
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict { id, name, facets, pitchedAt, accountName, campaignName, awarded }.

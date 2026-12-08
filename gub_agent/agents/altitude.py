@@ -32,6 +32,10 @@ MAX_ALTITUDE = 10
 #: The score of a turn with no readable decision. Its limits are the limits
 #: every deep question had before #126.
 DEFAULT_ALTITUDE = 5
+#: Where the critic's bar turns high (prompts/critic.py: 7-10 reads every
+#: office's record and every current campaign), and where /ask announces the
+#: wide look it is taking (agents/ask.py).
+HIGH_ALTITUDE = 7
 
 #: The limits at or below DEFAULT_ALTITUDE (the pre-#126 constants).
 BASE_PASSES = 2

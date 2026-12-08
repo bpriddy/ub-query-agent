@@ -270,6 +270,7 @@ async def resourcing_allocations(
     start_date: str | None = None,
     end_date: str | None = None,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Look up staffing allocations in resourcing (the resource planners: Runn
@@ -294,6 +295,9 @@ async def resourcing_allocations(
         start_date: Only allocations ending on or after this date (YYYY-MM-DD);
             open-ended allocations always count
         end_date: Only allocations starting on or before this date (YYYY-MM-DD)
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with 'allocations' (person, email, project, client, start_date,
@@ -684,6 +688,7 @@ async def resourcing_capacity(
     team: str | None = None,
     person: str | None = None,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     How much time people have over a date range, from resourcing (the
@@ -719,6 +724,9 @@ async def resourcing_capacity(
         team: A planner team ("Design")
         person: One person, by work email or name, for a question about them
             alone ("is Isaac overbooked before Christmas?")
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with 'start', 'end', 'days', 'weekdays' (Mon-Fri days in the
