@@ -331,7 +331,7 @@ def test_the_default_tree_runs_the_critic_beside_the_format_gate():
     resolver = deep_agent.sub_agents[2]
     assert isinstance(resolver, CriticResolver)
     assert resolver.payload_authors == ("format_gate", "formatter")
-    assert deep_agent.max_iterations == 2
+    assert deep_agent.max_iterations == 3  # the top pass count (#126)
     # The critic is IN the tree: the runner resolves every event author with
     # find_sub_agent, and an author it cannot find is a warning per event per
     # turn (agents/_agent_router.py).
@@ -391,7 +391,7 @@ def test_critic_parallel_0_builds_the_serial_tree_it_replaced():
     dumped = json.loads(out.stdout.strip().splitlines()[-1])
     assert dumped["root"] == ["sandbox_echo", "router", "dispatcher"]
     assert dumped["deep"] == _SERIAL_TREE
-    assert dumped["max_iterations"] == 2
+    assert dumped["max_iterations"] == 3  # the top pass count (#126)
     assert dumped["same_objects"] == [True, True, True, True]
 
 

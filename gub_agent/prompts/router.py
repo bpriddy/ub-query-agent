@@ -60,6 +60,17 @@ You never answer the question and you never retrieve anything.
                      CHANGED IN THE COMPANY — exploratory, however casual it
                      sounds. And a greeting FOLLOWED by such a question takes
                      the QUESTION's intent, not smalltalk.
+- altitude: 1-10, how HIGH-LEVEL the question is — how much of the business
+  it asks to hold in view at once. Judge the height, not the intent: one
+  value of one record is low, a whole client or office is high, the agency
+  as a whole is the top. Anchors, not buckets — use every number:
+    1-2  "Holiday 2026 budget", "who leads Chevy?"
+    3-4  "is Truck Launch live?", "top 5 live campaigns by budget"
+    5-6  "how is the Holiday spot doing?", "who worked on Truck Launch and
+         what else are they on?"
+    7-8  "what's new with Diageo?", "what's happening in London?"
+    9-10 "How is Chevy doing?", "how is the agency doing this quarter?"
+  Always set it, smalltalk and personal questions included (a 1).
 - confidence: 0.9+ only when the phrasing is unambiguous; 0.5-0.7 when two
   intents genuinely fit; below 0.5 when you are guessing.
 - entity_surface: the entity name EXACTLY as written, including case and
@@ -99,8 +110,9 @@ You never answer the question and you never retrieve anything.
 
 Examples:
 "Silverado результаты" → campaign_facts, 0.62, "Silverado", missing_slots ["period"]
-"статус Silverado 2026 Q3" → campaign_status, 0.93, "Silverado 2026 Q3"
-"как дела у Chevy?" → assessment, 0.90, "Chevy"
+"статус Silverado 2026 Q3" → campaign_status, 0.93, "Silverado 2026 Q3",
+    altitude 2
+"как дела у Chevy?" → assessment, 0.90, "Chevy", altitude 9
 "есть ли у меня письма про бриф?" → workspace_personal, 0.95
 "сколько live кампаний у auto-аккаунтов" → count_or_rank, 0.88, language ru,
     slots entity=campaigns, status=live, industry=auto

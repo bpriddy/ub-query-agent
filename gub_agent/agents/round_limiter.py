@@ -45,13 +45,16 @@ from .. import config
 from ..models import mark_synthesis_round
 from ..sandbox import read_overrides, takes_named_thinking_level
 from ..tenant import _state_of, label_of
+from .altitude import BASE_ROUNDS, limits_of
 from .critic import _passes_judged
 
 logger = logging.getLogger(__name__)
 
 # Healthy questions finish in 2-4 rounds (find → detail → maybe refine → answer).
 # Cap at 3 gathering rounds; the 4th model call has no tools and must synthesize.
-MAX_ROUNDS = 3
+# That is the cap up to altitude 5; a higher-level question gets more
+# (`agents/altitude.py:limits`, #126), read when each round is counted.
+MAX_ROUNDS = BASE_ROUNDS
 
 _ROUNDS: OrderedDict[str, int] = OrderedDict()
 _MAX_TRACKED = 256
@@ -84,7 +87,8 @@ def round_limit(callback_context: Any, llm_request: Any) -> None:
     """ADK before_model_callback: after MAX_ROUNDS, remove tools to force answer."""
     invocation_id = getattr(callback_context, "invocation_id", "") or "?"
     rnd = _tick(invocation_id)
-    if rnd <= MAX_ROUNDS:
+    cap = limits_of(callback_context).rounds
+    if rnd <= cap:
         return None
 
     # Past the budget: strip tool access so the model has to write the answer.
@@ -105,7 +109,7 @@ def round_limit(callback_context: Any, llm_request: Any) -> None:
             parts=[
                 genai_types.Part(
                     text=(
-                        f"Tool-call limit reached ({MAX_ROUNDS} rounds of lookups). "
+                        f"Tool-call limit reached ({cap} rounds of lookups). "
                         f"Do NOT call any tools now. Write your final answer from the "
                         f"data already gathered above. If something is genuinely "
                         f"missing, say what is missing — do not attempt more lookups."
@@ -183,7 +187,7 @@ def synthesis_round_thinking(callback_context: Any, llm_request: Any) -> None:
     # sandbox reader (which warns about what it ignores) one more time.
     invocation_id = getattr(callback_context, "invocation_id", "") or "?"
     rnd = _ROUNDS.get(invocation_id, 0)
-    if rnd <= MAX_ROUNDS:
+    if rnd <= MAX_ROUNDS or rnd <= limits_of(callback_context).rounds:
         return None
     level = _effective_synthesis_thinking(callback_context)
     if level == "AUTO":

@@ -509,6 +509,7 @@ def test_the_router_never_sees_or_stores_the_type():
     assert set(RouterDecision.model_json_schema()["properties"]) == {
         "intent",
         "confidence",
+        "altitude",  # the model's, #126
         "entity_surface",
         "entity_id",
         "slots",
@@ -576,7 +577,7 @@ def test_the_root_is_echo_then_router_then_dispatcher():
         "critic_gate",
         "loop_escalator",
     ]
-    assert deep_agent.max_iterations == 2
+    assert deep_agent.max_iterations == 3  # the top pass count (#126)
 
 
 def test_the_executor_keeps_its_guardrail_callbacks():

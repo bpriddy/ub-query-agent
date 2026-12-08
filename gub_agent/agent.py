@@ -13,7 +13,7 @@ The question is ROUTED first and only then answered (blend 04):
                      fast_path for a FACT intent with a known entity,
                      deep_agent for everything else
 
-  deep_agent = LoopAgent("gub_pipeline", max_iterations=2)
+  deep_agent = LoopAgent("gub_pipeline", max_iterations=3)  # per turn: 2, or 3 at altitude 8+
     ├─ executor_agent — runs the existing tool-using LLM
     ├─ format_and_critic — ParallelAgent, both at once (CRITIC_PARALLEL=1):
     │   ├─ format_gate — renders the answer into the typed AnswerPayload
@@ -62,6 +62,7 @@ With no such key every override point is a no-op.
 
 from google.adk.agents import Agent, BaseAgent, LoopAgent, ParallelAgent, SequentialAgent
 
+from .agents.altitude import TOP_PASSES
 from .agents.ask import AskTurn
 from .agents.circuit_breaker import circuit_breaker, reset_tool_budget
 from .agents.context_pruning import (
@@ -262,9 +263,9 @@ executor_agent = Agent(
 # back once for a re-query). On clean answers the
 # critic emits sufficient=true, escalator triggers loop exit after one
 # iteration. On flagged failures, the executor runs again seeing the critic's
-# feedback in session state. Capped at 2 iterations — and the second is not
-# judged by the critic LLM, whose verdict there could not buy a third
-# (agents/critic.py:_is_final_pass).
+# feedback in session state. Capped at 2 iterations, or 3 for a question at
+# altitude 8 or more (#126) — and the last is not judged by the critic LLM,
+# whose verdict there could not buy another (agents/critic.py:_is_final_pass).
 #
 # sandbox_echo moved up to the root (below) with blend 04 — it must still
 # precede any work, and the router is now the first thing that runs.
@@ -334,7 +335,10 @@ def build_deep_agent(
     return LoopAgent(
         name="gub_pipeline",
         sub_agents=[executor, *middle, escalator],
-        max_iterations=2,
+        # The highest pass count any turn may have. A turn's own count is set
+        # by its altitude score (agents/altitude.py, #126): 2 up to altitude 7,
+        # 3 from 8. The escalator ends a turn at its own count.
+        max_iterations=TOP_PASSES,
     )
 
 

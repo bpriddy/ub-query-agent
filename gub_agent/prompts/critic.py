@@ -96,9 +96,22 @@ still needed. Also check:
   information is automatically insufficient.
 - If any fact needed to answer is absent from every tool result, the
   information is insufficient — say exactly what still needs to be queried.
-- For an assessment ("how is X?"), enough means the entity itself AND its
-  recent movement were retrieved — a detail call whose result carries the
-  status writeup and current campaigns covers both.
+- How WIDE "enough" is depends on the ALTITUDE in the deterministic facts:
+  how high-level the question is. The higher it is, the more of what hangs
+  off the subject must have been read, not just listed.
+  * Low (1-4): the record or value asked about. Other records the result
+    mentions are context, not gaps.
+  * Middle (5-6): the subject's own detail, and the detail of anything the
+    question turns on.
+  * High (7-10, "how is Chevy doing?"): the subject's detail with every
+    office's record AND the detail of every current campaign. A campaign
+    that was only LISTED was not read: its status writeup and office records
+    live in get_campaign. When the facts list CURRENT CAMPAIGNS NOT READ IN
+    DETAIL at a high altitude, the information is insufficient, and
+    `feedback` names one get_campaign call per listed campaign, made in
+    parallel.
+  An account's overview counts as reading the account and its offices; it
+  does not count as reading its campaigns.
 
 Do NOT second-guess data VALUES you can't verify — assume the numbers and
 names INSIDE tool results are correct. You are judging whether enough was
