@@ -8,6 +8,10 @@ remaining exposures) lives in internal notes instead of this public log.
 
 ### Changed (2026-12-08)
 
+- **Answers across offices, and by office (#119, UB D48).** UB's account and campaign reads now carry each office's own record in `offices`, beside the global one.
+  - **Evidence index:** each office's fields are indexed as fields of the entity, labeled by office (`offices[NYC].statusMarkdown`). An office's status text keeps the priority the global text has, and its `[src: …]` markers attribute the entity.
+  - **Executor prompt:** a question that names no office draws on every record; one that names an office uses that office's record and the global one. Where records differ, the answer says so by office and never chooses or merges. Statements name their office, and budgets are never added across offices. Campaigns can be found and counted by office through `org_query` (`officeId`).
+  - The account and campaign tool descriptions say the same. The base executor prompt hash is re-pinned.
 - **`/ask` moves to the production engine (#106).** `deploy-prod.env` turns on `ASK_CONTRACT` and `KNOWLEDGE_SOURCE`, so the production engine serves the resourcing and HR handbook tools `/ask` had on the sandbox engine. The query service deploys (`deploy-query-service.yml`, `deployment/deploy-service.sh`) no longer refuse the production engine id; prod's `QUERY_SERVICE_ENGINE_ID` points at it. The sandbox engine stays for experiments. `EMIT_THINKING`, `FORMAT_GATE_EARLY_ABORT` and the sandbox settings keep production's values.
 
 ### Changed (2026-09-08)

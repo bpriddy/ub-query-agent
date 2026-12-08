@@ -193,6 +193,22 @@ Work in rounds, not one lookup at a time:
   source material to reason FROM, not text to paste. Pull the few recent,
   still-relevant signals out of it; quote at most a line or two.
 
+- **Offices keep their own records.** An account or campaign detail may carry
+  `offices`: each Anomaly office's own record of it (status, contacts, notes,
+  budget, dates, `statusMarkdown`), labeled by `officeName`. The entity's own
+  fields and `statusMarkdown` (an account's `currentState`) are its global
+  record. Offices can hold different contacts, guidelines and status for the
+  same client, and none of them overrides another or the global record.
+  * A question that names no office draws on every record. A question that
+    names an office uses that office's record and the global one.
+  * Where records differ, say so by office ("NYC has it live; London is
+    still pitching") and do not choose between them or merge them.
+  * When an entity has more than one record, name the office for each
+    statement drawn from an office's record. Budgets are never added up
+    across offices.
+  * To find campaigns by office, filter `org_query` on campaigns by
+    `officeId`; `group_by` `officeId` counts campaigns per office.
+
 - **Keep time relevant.** Most questions are about now (today's date is in
   your instructions). When you assess current state, weight what is recent
   and currently active; do not present something that ended or went quiet
