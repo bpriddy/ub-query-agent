@@ -49,7 +49,6 @@ jobs:
       PROJECT_NUMBER: ${{ vars.GCP_PROJECT_NUMBER }}
       REGION: ${{ vars.GCP_REGION }}
       DEPLOYER_SA: ${{ vars.GCP_SERVICE_ACCOUNT_EMAIL }}
-      PROD_ENGINE_ID: ${{ vars.AGENT_ENGINE_ID }}
       SERVICE: ${{ vars.QUERY_SERVICE_NAME }}
       RUNTIME_SA: ${{ vars.QUERY_SERVICE_SA }}
       ENGINE_ID: ${{ vars.QUERY_SERVICE_ENGINE_ID }}
@@ -90,7 +89,7 @@ jobs:
       - name: Require the environment's config
         run: |
           missing=0
-          for v in PROJECT_ID PROJECT_NUMBER REGION DEPLOYER_SA PROD_ENGINE_ID SERVICE RUNTIME_SA ENGINE_ID UB_BASE_URL CLOUD_SQL_INSTANCE DB_NAME GRANT_KMS_KEY; do
+          for v in PROJECT_ID PROJECT_NUMBER REGION DEPLOYER_SA SERVICE RUNTIME_SA ENGINE_ID UB_BASE_URL CLOUD_SQL_INSTANCE DB_NAME GRANT_KMS_KEY; do
             if [ -z "${!v}" ]; then echo "::error::$v is empty: set its variable in GitHub Environment $GH_ENV."; missing=1; fi
           done
           [ "$missing" = 0 ] || exit 1
@@ -113,13 +112,6 @@ jobs:
             "$PROJECT_ID:"*) ;;
             *) echo "::error::CLOUD_SQL_INSTANCE $CLOUD_SQL_INSTANCE is not in $PROJECT_ID."; exit 1 ;;
           esac
-          # Today /ask runs on the SANDBOX engine, never the engine the
-          # production Chat bot uses. ub-query-agent#106 (owner approval)
-          # moves it and lifts this guard deliberately.
-          if [ "$ENGINE_ID" = "$PROD_ENGINE_ID" ]; then
-            echo "::error::QUERY_SERVICE_ENGINE_ID is the production engine ($PROD_ENGINE_ID)."
-            exit 1
-          fi
 
       - uses: actions/checkout@v4
 

@@ -6,6 +6,10 @@ describe what controls were added; operational detail that could narrow
 an attacker's search space (which values lived where, timing of rotations,
 remaining exposures) lives in internal notes instead of this public log.
 
+### Changed (2026-12-08)
+
+- **`/ask` moves to the production engine (#106).** `deploy-prod.env` turns on `ASK_CONTRACT` and `KNOWLEDGE_SOURCE`, so the production engine serves the resourcing and HR handbook tools `/ask` had on the sandbox engine. The query service deploys (`deploy-query-service.yml`, `deployment/deploy-service.sh`) no longer refuse the production engine id; prod's `QUERY_SERVICE_ENGINE_ID` points at it. The sandbox engine stays for experiments. `EMIT_THINKING`, `FORMAT_GATE_EARLY_ABORT` and the sandbox settings keep production's values.
+
 ### Changed (2026-09-08)
 
 - **`debug_client/` moved** to `Anomaly-Technology/gub-sandbox-ui` (history

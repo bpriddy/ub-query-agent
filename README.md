@@ -341,7 +341,9 @@ No UB URL, project or engine id is a code default any more.
   `QUERY_SERVICE_ENGINE_ID`, `QUERY_SERVICE_DB_NAME`,
   `QUERY_SERVICE_GRANT_KMS_KEY`, `UB_BASE_URL`, `CLOUD_SQL_INSTANCE` and the
   `GCP_*` variables from that Environment, builds once and deploys by digest.
-  It has not been run yet (see its header for the IAM it needs).
+  It has not been run yet (see its header for the IAM it needs). Prod's
+  `QUERY_SERVICE_ENGINE_ID` is the production engine (#106): UB prod's `/ask`
+  runs there, with `ASK_CONTRACT=1` in `deploy-prod.env`.
   `deployment/deploy-service.sh <env>` reads the same variables and stays as
   the fallback until the workflow's first good run.
 - **Still manual:** `deployment/oauth-relay/` is deployed by hand.
@@ -360,7 +362,9 @@ mirrors `gub_agent/sandbox.py` — change the contract in both.
 Until the sandbox epic there was exactly one Agent Engine — the
 `9136379226620952576` above — and the Chat bot, the debug client and the
 Gemini Enterprise registration all point at it. Every prompt or model
-experiment therefore deployed into production. The sandbox engine is a
+experiment therefore deployed into production. UB's `/ask` also ran on the
+sandbox engine until #106 (2026-12-08) moved it to production; the sandbox is
+for experiments only. The sandbox engine is a
 **second engine from the same package**; the only difference is the env file
 baked in at deploy time, and that difference is what isolates experiments from
 live users:

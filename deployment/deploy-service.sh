@@ -49,7 +49,6 @@ UB_BASE_URL="$(need UB_BASE_URL)"
 CLOUD_SQL_INSTANCE="$(need CLOUD_SQL_INSTANCE)"
 DB_NAME="$(need QUERY_SERVICE_DB_NAME)"
 GRANT_KMS_KEY="$(need QUERY_SERVICE_GRANT_KMS_KEY)"
-PROD_ENGINE_ID="$(prod_engine_id)"
 # Optional (connect page and Workspace, #93 / #90): see the workflow.
 PUBLIC_URL="$(gh_env_var "$GH_ENV" QUERY_SERVICE_PUBLIC_URL)"
 CONNECT_CLIENT="$(gh_env_var "$GH_ENV" QUERY_SERVICE_CONNECT_CLIENT)"
@@ -63,13 +62,6 @@ case "$PUBLIC_URL" in
   *) echo "error: QUERY_SERVICE_PUBLIC_URL must be https://" >&2; exit 1 ;;
 esac
 
-# Today the service talks to the SANDBOX engine, never the engine the
-# production Chat bot uses. Moving /ask to the prod engine is
-# ub-query-agent#106 (owner approval); it lifts this guard deliberately.
-[[ "$ENGINE_ID" != "$PROD_ENGINE_ID" ]] || {
-  echo "error: QUERY_SERVICE_ENGINE_ID is the production engine ($PROD_ENGINE_ID)" >&2
-  exit 1
-}
 [[ "$SA" == *"@$PROJECT.iam.gserviceaccount.com" ]] || {
   echo "error: QUERY_SERVICE_SA ($SA) is not in project $PROJECT" >&2
   exit 1
