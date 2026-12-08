@@ -62,6 +62,10 @@ async def get_account_overview(
     Returns:
         dict with account details and a nested 'campaigns' list.
         Each campaign includes id, name, status, createdAt, and createdByStaff.
+        `currentState` is the account's global record; `offices` holds each
+        office's own record (status, contacts, notes, statusMarkdown),
+        labeled by `officeName`, and `officeIds` the offices working on it.
+        Each campaign's `offices` gives each office's status and dates.
     """
     # Warm the session JWT cache before fanning out — on a cold session both
     # gathered calls would miss it and fire two identical token exchanges.
@@ -112,7 +116,10 @@ async def get_campaign(
         dict with campaign details. When the `statusMarkdown` key is
         present and non-empty, render it VERBATIM in your response —
         it's hand-shaped status prose meant for direct display, not a
-        summary input. `pieces` lists the campaign's execution pieces as
+        summary input. The campaign's own fields are its global record;
+        `offices` holds each office's status, budget, dates and
+        statusMarkdown, labeled by `officeName`, never merged with the
+        global one. `pieces` lists the campaign's execution pieces as
         STUBS ordered newest-first (name, jobNumber, dates — no status);
         fetch full detail for the relevant ones via get_piece, in parallel.
     """

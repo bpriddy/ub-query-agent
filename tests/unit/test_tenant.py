@@ -208,8 +208,9 @@ from gub_agent.prompts import (  # noqa: E402
 # Re-pinned 2026-10-29: campaign status list gained in_progress and paused.
 # Re-pinned 2026-11-18 (critic only): a "none" answer needs a second search (#102).
 # Re-pinned 2026-11-21 (executor, critic): concept questions go to similar_ideas (D40).
+# Re-pinned 2026-12-08 (executor): offices keep their own records (UB D48, #119).
 _BASE_SHA = {
-    "executor": "03a575e20384099e09b59a6beb3b23698faf12ec4b6d05977e37af8d311032a0",
+    "executor": "5c3d1a2784d0a8501d613d83ccd35234f312fef2c2e16ff8850d134f4ac11d2b",
     "router": "4f1cd2536b86bcd705e72173479e5c855fe9a5f060be5cf660f3de8095a0b33e",
     "critic": "57b3fcd1f04aac1f9b3a8b9268327b7b833098515793a4445bf051d647c21291",
 }

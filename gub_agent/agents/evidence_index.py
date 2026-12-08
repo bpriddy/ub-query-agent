@@ -665,6 +665,8 @@ def _row_source_ids(row: dict[str, Any]) -> list[str]:
     parsing markers (an older backend, or a row without `_cited`)."""
     cited = row.get("_cited")
     if isinstance(cited, dict) and cited:
+        # UB resolves every document's markers into `_cited`, the office
+        # records' included (D48).
         return [k for k in cited if isinstance(k, str)]
     out: list[str] = []
     seen: set[str] = set()
@@ -681,6 +683,11 @@ def _row_source_ids(row: dict[str, Any]) -> list[str]:
         if isinstance(value, dict):
             for key in _STATUS_KEYS:
                 take(value.get(key))
+    records = row.get(_OFFICE_RECORDS_KEY)
+    for record in records if isinstance(records, list) else []:
+        if isinstance(record, dict):
+            for key in _STATUS_KEYS:
+                take(record.get(key))
     return out
 
 
@@ -842,6 +849,32 @@ def _nested_status_items(row: dict[str, Any]):
                 yield f"{parent}.{status_key}", text
 
 
+# An account or campaign detail carries each office's own record in `offices`
+# (UB D48): no id of its own, labeled by `officeName`, beside the global record
+# (the entity's own status and fields). Indexed as fields OF the entity, under
+# the office's name, so a fact from an office's record is cited as that
+# office's and the status text keeps the priority the global text has.
+_OFFICE_RECORDS_KEY = "offices"
+
+
+def _office_items(row: dict[str, Any]):
+    """Each office record's scalar fields as (`offices[<office>].<key>`, value)."""
+    records = row.get(_OFFICE_RECORDS_KEY)
+    if not isinstance(records, list):
+        return
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        office = record.get("officeName") or record.get("officeId")
+        if not isinstance(office, str) or not office:
+            continue
+        for key, value in record.items():
+            if key in ("officeId", "officeName") or key.startswith("_"):
+                continue
+            if _is_scalar(value) and (not isinstance(value, str) or value.strip()):
+                yield f"{_OFFICE_RECORDS_KEY}[{office}].{key}", value
+
+
 def _is_status_field(key: str) -> bool:
     """A status text field: `statusMarkdown`, `status_markdown`, or one level down
     (`currentState.status_markdown`)."""
@@ -897,6 +930,7 @@ def _index_row(
         index[entity_key] = entity_entry
     else:
         fields.extend(_nested_status_items(row))
+        fields.extend(_office_items(row))
         # The status text is what the entity is assessed from: when the room runs
         # out part way through a row it must be the metadata that is refused, not
         # the narrative (a stable sort — every other field keeps its wire order).
@@ -979,6 +1013,8 @@ def _index_response(
     for key, value in response.items():
         if key.startswith("_"):
             continue  # _sources and friends are attribution plumbing, not evidence
+        if key == _OFFICE_RECORDS_KEY and isinstance(response.get("id"), str):
+            continue  # indexed above, as the entity's own fields, by office
         if isinstance(value, list):
             # What a member of THIS list is: a stub, unless the entity owns the
             # list as content (a profile's metadata), and what its loss is
