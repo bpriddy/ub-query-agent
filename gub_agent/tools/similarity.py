@@ -131,6 +131,7 @@ async def similar_ideas(
     since: str | None = None,
     until: str | None = None,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Find pitched ideas LIKE a concept, by meaning, across the whole ideas
@@ -200,6 +201,9 @@ async def similar_ideas(
         campaign_id: UUID of a campaign to scope to.
         since: Inclusive lower bound on pitchedAt (YYYY-MM-DD or ISO date-time).
         until: Inclusive upper bound on pitchedAt (YYYY-MM-DD or ISO date-time).
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict { scoring, unembedded, results: [{ id, name, facets, pitchedAt,
@@ -246,6 +250,7 @@ async def similar_to_idea(
     since: str | None = None,
     until: str | None = None,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Find pitched ideas LIKE an existing idea, using that idea's own facets as
@@ -281,6 +286,9 @@ async def similar_to_idea(
         campaign_id: UUID of a campaign to scope the results to.
         since: Inclusive lower bound on pitchedAt (YYYY-MM-DD or ISO date-time).
         until: Inclusive upper bound on pitchedAt (YYYY-MM-DD or ISO date-time).
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict { scoring, unembedded, results: [{ id, name, facets, pitchedAt,

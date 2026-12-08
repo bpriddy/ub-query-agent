@@ -19,6 +19,7 @@ async def list_accounts(
     query: str | None = None,
     limit: int = 20,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     List client accounts the authenticated user has access to.
@@ -34,6 +35,9 @@ async def list_accounts(
     Args:
         query: Filter by account name (contains match, case-insensitive)
         limit: Maximum results (default 20)
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with 'accounts' list. Each entry has id, name, and parent info
@@ -45,6 +49,7 @@ async def list_accounts(
 async def get_account_overview(
     account_id: str,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Get a full overview of a client account: details plus all campaigns.
@@ -58,6 +63,9 @@ async def get_account_overview(
 
     Args:
         account_id: The UUID of the account
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with account details and a nested 'campaigns' list.
@@ -96,6 +104,7 @@ async def get_account_overview(
 async def get_campaign(
     campaign_id: str,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """
     Get details of a single campaign.
@@ -111,6 +120,9 @@ async def get_campaign(
 
     Args:
         campaign_id: The UUID of the campaign
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         dict with campaign details. When the `statusMarkdown` key is

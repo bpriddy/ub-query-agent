@@ -12,6 +12,16 @@ runner stores state and history from them. A caller reads only the two kinds
 this agent adds, both authored `ask`:
 
 - progress: `custom_metadata={"progress": ProgressEvent}`
+
+**Progress lines** (#126) say what is being read and why: "Reading Truck
+Launch for recent launches". Code writes the verb and the record's name (a
+name this turn's own tool results gave for that id, so it is always real); the
+model writes only the `purpose` clause every executor tool takes, a few words
+on what the call looks for, trimmed and capped here. A call whose record has
+no name yet gets the tool's fixed phrase. Two more lines come from the loop:
+the wide look a high-altitude question takes, once the router has scored it,
+and what a further pass is going back for, from the critic's coverage gap. UB
+relays only the steps it knows, so these use `understand` and `lookup`.
 - the answer, last: `custom_metadata={"ask_answer": AskResponse}`
 
 Both are `partial=True`: streamed to the caller, never appended to the session
@@ -51,6 +61,7 @@ from google.adk.events import Event, EventActions
 from .. import config
 from ..schemas.answer import AnswerPayload, answer_budgets
 from ..schemas.ask import (
+    PROGRESS_MAX_CHARS,
     SOURCES,
     AskError,
     AskFact,
@@ -66,8 +77,11 @@ from ..schemas.ask import (
 )
 from ..tools import handbook
 from . import workspace
+from .altitude import HIGH_ALTITUDE, altitude_of
+from .critic import unfetched_current_campaigns
 from .evidence_index import evidence_index
 from .formatter import ANSWER_STATE_KEY
+from .router import ROUTER_STATE_KEY, decision_from
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +115,7 @@ TOOL_ENTITY: dict[str, str] = {
     "find_files": "file",
 }
 
-#: What a lookup progress line says. Fixed phrases, never the call's arguments.
+#: What a lookup progress line says when the call's record has no name yet.
 TOOL_PHRASES: dict[str, str] = {
     "find": "Finding what the question names",
     "org_query": "Querying UB's records",
@@ -121,6 +135,22 @@ TOOL_PHRASES: dict[str, str] = {
     "resourcing_capacity": "Working out capacity in resourcing",
     "search_hr_handbook": "Searching the HR handbook",
 }
+
+#: What a lookup line says when the record the call reads has a name this turn
+#: already saw. `{name}` is that name, never a model-written string.
+NAMED_PHRASES: dict[str, str] = {
+    "get_account_overview": "Reading {name}",
+    "get_campaign": "Reading {name}",
+    "get_piece": "Reading {name}",
+    "get_idea": "Reading {name}",
+    "get_staff_profile": "Reading {name}'s profile",
+    "similar_to_idea": "Searching ideas like {name}",
+}
+#: The longest purpose clause kept, in characters, cut at a word.
+PURPOSE_MAX_CHARS = 60
+#: The most lookup lines one turn streams; a wide fan-out says the rest in the
+#: answer, not in a wall of progress.
+MAX_LOOKUP_LINES = 24
 
 # "runn" stays the wire name of the resourcing source until UB #302 (see TOOL_SOURCE).
 SOURCE_NAMES: dict[Source, str] = {
@@ -332,14 +362,86 @@ def error_response(
     )
 
 
-def _function_calls(event: Event) -> list[str]:
+def _function_calls(event: Event) -> list[tuple[str, dict[str, Any]]]:
     if not event.content or not event.content.parts:
         return []
     return [
-        p.function_call.name
+        (p.function_call.name, dict(p.function_call.args or {}))
         for p in event.content.parts
         if p.function_call and p.function_call.name
     ]
+
+
+def _fit(text: str, limit: int) -> str:
+    """`text` cut to `limit` characters at a word, with an ellipsis if cut."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:")
+    return f"{cut}…"
+
+
+def purpose_of(args: dict[str, Any]) -> str:
+    """The model's purpose clause, as one short lower-case-led phrase."""
+    raw = args.get("purpose")
+    if not isinstance(raw, str):
+        return ""
+    text = " ".join(raw.split()).rstrip(".!?;:,")
+    first, _, rest = text.partition(" ")
+    if first in ("For", "To"):
+        text = f"{first.lower()} {rest}".strip()
+    return _fit(text, PURPOSE_MAX_CHARS)
+
+
+def collect_names(value: Any, names: dict[str, str], depth: int = 0) -> None:
+    """Every record name a tool result carries, by its id."""
+    if depth > 6:
+        return
+    if isinstance(value, dict):
+        rid, name = value.get("id"), value.get("name")
+        if isinstance(rid, str) and isinstance(name, str) and name.strip():
+            names.setdefault(rid, name.strip())
+        for v in value.values():
+            collect_names(v, names, depth + 1)
+    elif isinstance(value, list):
+        for v in value:
+            collect_names(v, names, depth + 1)
+
+
+def lookup_line(tool: str, args: dict[str, Any], names: dict[str, str]) -> str:
+    """One lookup's progress line: the verb and record name from code, then
+    the model's purpose clause."""
+    base = TOOL_PHRASES.get(tool, "Looking something up")
+    phrase = NAMED_PHRASES.get(tool)
+    if phrase:
+        for key, value in args.items():
+            if key.endswith("_id") and isinstance(value, str) and value in names:
+                base = phrase.format(name=_fit(names[value], 60))
+                break
+    purpose = purpose_of(args)
+    return _fit(f"{base} {purpose}" if purpose else base, PROGRESS_MAX_CHARS)
+
+
+def plan_line(ctx: InvocationContext) -> str | None:
+    """The wide look a high-altitude question takes, once the router scored it."""
+    if altitude_of(ctx) < HIGH_ALTITUDE:
+        return None
+    try:
+        surface = decision_from(ctx, log=False).entity_surface
+    except Exception:  # noqa: BLE001 — a progress line never fails the turn
+        surface = None
+    if surface and surface.strip():
+        return _fit(f"Looking at {surface.strip()} as a whole", PROGRESS_MAX_CHARS)
+    return "Taking a wide look across UB"
+
+
+def retry_line(ctx: InvocationContext) -> str:
+    """What a further pass is going back for, from the critic's coverage gap."""
+    gap = unfetched_current_campaigns(ctx)
+    if not gap:
+        return "Going back for what's still missing"
+    if len(gap) == 1:
+        return _fit(f"Reading {gap[0][1]}, a current campaign not yet read", PROGRESS_MAX_CHARS)
+    return f"Reading {len(gap)} more current campaigns"
 
 
 def _function_responses(event: Event) -> list[tuple[str, Any]]:
@@ -457,19 +559,40 @@ class AskTurn(BaseAgent):
         ws = _WorkspaceCall(ctx, log)
         if ws.task is not None:
             yield progress_event(ctx, "lookup", "Searching your Workspace")
+        names: dict[str, str] = {}
+        said: set[str] = set()
+        retry: str | None = None
         try:
             async for event in root.run_async(ctx):
                 yield event
                 for tool, response in _function_responses(event):
                     log.answered(tool, response)
-                for tool in _function_calls(event):
-                    if log.called(tool):
-                        yield progress_event(
-                            ctx, "lookup", TOOL_PHRASES.get(tool, "Looking something up")
-                        )
+                    collect_names(response, names)
+                calls = _function_calls(event)
+                if calls and retry and event.author == config.AGENT_NAME:
+                    yield progress_event(ctx, "lookup", retry)
+                    retry = None
+                for tool, args in calls:
+                    log.called(tool)
+                    line = lookup_line(tool, args, names)
+                    if line in said or len(said) >= MAX_LOOKUP_LINES:
+                        continue
+                    said.add(line)
+                    yield progress_event(ctx, "lookup", line)
                 delta = event.actions.state_delta if event.actions else None
-                if delta and ANSWER_STATE_KEY in delta:
+                if not delta:
+                    continue
+                if ANSWER_STATE_KEY in delta:
                     payload = delta[ANSWER_STATE_KEY]
+                if ROUTER_STATE_KEY in delta:
+                    line = plan_line(ctx)
+                    if line:
+                        yield progress_event(ctx, "understand", line)
+                verdict = delta.get("critic_verdict")
+                if isinstance(verdict, dict) and verdict.get("sufficient") is False:
+                    # Read now, while the gap is this pass's; the line is
+                    # streamed only if another pass actually starts.
+                    retry = retry_line(ctx)
         except Exception as err:  # noqa: BLE001 — the caller always gets an answer event
             ws.cancel()
             logger.exception("ask turn failed")

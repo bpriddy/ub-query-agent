@@ -8,6 +8,11 @@ remaining exposures) lives in internal notes instead of this public log.
 
 ### Changed (2026-12-08)
 
+- **`/ask` progress lines say what is being read and why (#126).** For example "Reading Truck Launch for recent launches" replaces "Reading a campaign".
+  - **Tools:** every executor tool takes an optional `purpose`, a few words on what the call looks for. The tools ignore it, and the circuit breaker leaves it out of its repeat check.
+  - **Lines** (`agents/ask.py`): code writes the verb and the record's name, which must come from this turn's own tool results for that id. The model's purpose is trimmed and capped at 60 characters. A record with no name yet gets the old fixed phrase. Each line is streamed once, and at most 24 lookup lines per turn.
+  - **The loop:** from altitude 7 up, a line announces the wide look ("Looking at Chevy as a whole"). When the critic sends the loop round again, a line says what the next pass goes back for ("Reading 2 more current campaigns"), from the coverage gap counted at the verdict. It is streamed only if another pass starts.
+  - They use the existing `understand` and `lookup` steps, because UB drops steps it doesn't know. The Chat bot doesn't run `/ask`'s turn and still shows its own fixed phrases.
 - **Altitude score: the loop's budget and the critic's bar scale with how high-level the question is (#126).**
   - **Router:** it scores every question 1-10 in a new `altitude` field. One value of one record is low, a whole client ("How is Chevy doing?") is around 9, and the agency as a whole is 10. A missing score counts as 5.
   - **Ceiling** (`agents/altitude.py:limits`): up to 5 the limits are unchanged (2 passes, 3 rounds, 8 calls). Above 5 they rise to 3 passes, 5 rounds and 16 calls at 10, with the third pass from 8. The round limiter and circuit breaker read the score when they count. The loop's bound is 3, and the escalator ends each turn at its own pass count. The critic still ends the loop early when it is satisfied.

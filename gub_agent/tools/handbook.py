@@ -140,6 +140,7 @@ async def search_hr_handbook(
     office: str | None = None,
     alternatives: list[str] | None = None,
     tool_context: Any = None,
+    purpose: str = "",
 ) -> dict:
     """Search the agency's HR handbook for passages that answer a question.
 
@@ -160,6 +161,9 @@ async def search_hr_handbook(
             that office's documents and the Global ones come first.
         alternatives: Up to 3 other wordings of the same subject
             ("annual leave", "PTO"), so a document using other words matches.
+        purpose: A few words on what this call is looking for, starting "for" or "to"
+            (e.g. "for recent launches"). Shown to the person as progress: say what you
+            are looking for, never what you expect to find.
 
     Returns:
         {"passages": [{"id", "document_id", "title", "office", "text", "link",
