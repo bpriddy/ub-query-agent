@@ -128,3 +128,44 @@ async def test_invocations_do_not_bleed_into_each_other():
     record_evidence(_tool("org_query"), {}, ctx2, {"results": [{"id": "c2"}], "total": 1})
     assert "org_query:c1" in evidence_index("inv-a")
     assert "org_query:c1" not in evidence_index("inv-b")
+
+
+async def test_capacity_rows_are_indexed_whole_so_a_whole_office_fits():
+    """2026-12-08, "creatives with availability in London this week?": the
+    capacity read held 56 people, each ~18 entries (one per field), and the
+    cap kept 400 entries: `dropped=606`, and the answer could cite 3 of the 5
+    free creatives. Indexed whole, a person is one entry carrying every field,
+    and the whole office fits."""
+    from gub_agent.agents.evidence_index import MAX_ENTRIES, dropped_by_tool
+
+    ctx = _fresh("inv-cap")
+    people = [
+        {
+            "person": f"Person {i}", "email": f"p{i}@anomaly.com", "role": "Senior Creative",
+            "capacity_h": 40.0, "allocated_h": 30.0, "confirmed_h": 30.0, "tentative_h": 0.0,
+            "available_h": 10.0, "available_if_tentative_drops_h": 10.0,
+            "utilization_pct": 75, "time_off_h": 0.0, "source": "float", "works": "Mon-Fri 8h",
+            "team": "Creative", "projects": "Captains 10h; Blacklane 20h", "office": "London",
+        }
+        for i in range(56)
+    ]  # fmt: skip
+    totals = [{"people": 56, "capacity_h": 2240.0, "available_h": 560.0}]
+    record_evidence(
+        _tool("resourcing_capacity"), {}, ctx, {"totals": totals, "people": people, "days": 5}
+    )
+    index = evidence_index("inv-cap")
+    rows = [k for k in index if k.startswith("resourcing_capacity:people")]
+    assert len(rows) == 56 and len(index) < MAX_ENTRIES
+    assert dropped_by_tool("inv-cap") == {}
+    # One entry per person, carrying every field the answer cites.
+    assert not any(k.count(":") > 1 for k in rows)
+    assert '"person": "Person 55"' in index[rows[-1]]["value"]
+    assert '"available_h": 10.0' in index[rows[-1]]["value"]
+
+
+async def test_other_tools_still_index_field_rows():
+    ctx = _fresh("inv-org")
+    record_evidence(
+        _tool("org_query"), {}, ctx, {"results": [{"id": "c1", "name": "Q3", "budget": 5}]}
+    )
+    assert "org_query:c1:budget" in evidence_index("inv-org")

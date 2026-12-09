@@ -46,7 +46,7 @@ from gub_agent.schemas.ask import AskResponse, ProgressEvent, SourceReport
 
 from .test_format_gate import _scripted, _valid_dict
 
-ALL_SKIPPED = {s: {"status": "skipped"} for s in ("ub", "runn", "workspace", "knowledge")}
+ALL_SKIPPED = {s: {"status": "skipped"} for s in ("ub", "resourcing", "workspace", "knowledge")}
 
 
 def _answer(**over) -> dict:
@@ -67,7 +67,7 @@ def test_a_formatter_payload_plus_sources_is_a_valid_answer():
 def test_every_source_is_reported():
     with pytest.raises(ValidationError, match="missing: workspace"):
         AskResponse.model_validate(
-            _answer(sources={"ub": {"status": "ok"}, "runn": {"status": "ok"}})
+            _answer(sources={"ub": {"status": "ok"}, "resourcing": {"status": "ok"}})
         )
 
 
@@ -130,7 +130,7 @@ def test_a_source_error_is_carried_exactly_on_status_error():
 
 
 def test_progress_lines_are_short_and_a_source_step_names_its_source():
-    ProgressEvent(step="source", text="Checked Runn", source="runn", status="ok")
+    ProgressEvent(step="source", text="Checked resourcing", source="resourcing", status="ok")
     with pytest.raises(ValidationError):
         ProgressEvent(step="source", text="Checked Runn")
     with pytest.raises(ValidationError):
@@ -173,7 +173,7 @@ def test_facts_and_records_come_from_the_tools_behind_the_evidence():
     ]
     assert {s: r.status for s, r in response.sources.items()} == {
         "ub": "ok",
-        "runn": "skipped",
+        "resourcing": "skipped",
         "workspace": "skipped",
         "knowledge": "skipped",
     }

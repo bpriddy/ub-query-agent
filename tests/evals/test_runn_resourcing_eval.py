@@ -298,7 +298,7 @@ async def test_resourcing_capacity_places_everyone_in_their_ub_office(fake, trut
 
 async def test_capacity_filters_by_office_role_skill_team_and_person(fake, truth):
     week = ("2026-11-23", "2026-11-27")
-    la_ads = await resourcing_capacity(*week, office="LA", role="art direction")
+    la_ads = await resourcing_capacity(*week, office="LA", roles=["Art Director"])
     assert [r["person"] for r in la_ads["people"]] == [
         "Marcus Bell",
         "Sofia Reyes",
@@ -312,15 +312,17 @@ async def test_capacity_filters_by_office_role_skill_team_and_person(fake, truth
     assert la_ads["people"][0]["capacity_h"] == 24.0
     assert la_ads["sources"][0]["as_of"] == "2026-11-18T06:00:00Z"
 
-    strategists = await resourcing_capacity("2027-01-01", "2027-03-31", role="strategy")
+    strategists = await resourcing_capacity("2027-01-01", "2027-03-31", roles=["Strategist"])
     assert strategists["totals"][0]["people"] == 7
 
-    # A skill is `skills.contains` on the planner's people, as role is.
+    # A skill is `skills.contains` on the planner's people; roles and teams are exact.
     motion = await resourcing_capacity(*week, skill="motion design")
     want = {truth.name(p) for p in truth.people if "Motion Design" in truth.person_skills(p)}
     assert {r["person"] for r in motion["people"]} == want and len(want) >= 2
 
-    london = await resourcing_capacity("2026-12-01", "2026-12-31", office="London", team="design")
+    london = await resourcing_capacity(
+        "2026-12-01", "2026-12-31", office="London", teams=["Design"]
+    )
     harry = next(r for r in london["people"] if r["person"] == "Harry Evans")
     assert harry["office_from"] == "ub_name_match"
     assert any("Harry Evans" in w for w in london["warnings"])

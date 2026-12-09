@@ -107,6 +107,14 @@ SRC_MARKER_RE = re.compile(r"\[src:\s*([A-Za-z0-9_-]+)\]")
 # (an account overview alone is ~47 stubs). That is why admission is by
 # priority (see the module docstring) and not first-come.
 MAX_ENTRIES = 400
+# Tools whose list rows are indexed as the whole row only, with no per-field
+# entries. A capacity row has ~17 scalars, so per-field entries made a person
+# cost ~18 of the MAX_ENTRIES and a London-wide capacity read (56 people) lost
+# most of its rows to the cap (2026-12-08: `dropped=606`, the answer named 3 of
+# the 5 free creatives). The whole-row entry carries every scalar (it is what
+# a citation of the person names, and the gate grounds numbers against it), so
+# nothing is lost but the per-field ids; the tools cap their own lists.
+WHOLE_ROW_TOOLS = frozenset({"resourcing_capacity", "resourcing_allocations", "resourcing_catalog"})
 # The tools whose top-level row is a DETAIL row (module docstring).
 DETAIL_TOOLS = frozenset({"get_account_overview", "get_campaign", "get_piece", "get_staff_profile"})
 # `get_piece` answers `{piece, campaign}`: no top-level `id` and no list, so its
@@ -906,7 +914,8 @@ def _index_row(
         # would have contributed. Counted only, so the cap log line can say
         # which tool lost how much.
         keys = [f"{tool_name}:{row_id}"]
-        keys.extend(f"{tool_name}:{row_id}:{key}" for key, _ in _field_items(row))
+        if tool_name not in WHOLE_ROW_TOOLS:
+            keys.extend(f"{tool_name}:{row_id}:{key}" for key, _ in _field_items(row))
         _note_drop(dropped, label, sum(1 for key in keys if key not in index))
         return
     # Every source id this ROW mentions, whichever field carried it — so a
@@ -924,7 +933,7 @@ def _index_row(
         "value": _compact_row(row),
         "source_file_ids": row_sources,
     }
-    fields = list(_field_items(row))
+    fields = [] if tool_name in WHOLE_ROW_TOOLS and tier == _STUB else list(_field_items(row))
     field_evictable = tier != _DETAIL
     if tier == _STUB:
         index[entity_key] = entity_entry

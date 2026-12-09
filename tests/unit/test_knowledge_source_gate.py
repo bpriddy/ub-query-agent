@@ -51,7 +51,12 @@ def _probe(ask: str | None, knowledge: str | None) -> dict:
 
 def test_an_ask_engine_without_the_handbook_is_unchanged():
     probe = _probe("1", None)
-    assert probe["tools"] == [*probe["all"], "resourcing_allocations", "resourcing_capacity"]
+    assert probe["tools"] == [
+        *probe["all"],
+        "resourcing_catalog",
+        "resourcing_allocations",
+        "resourcing_capacity",
+    ]
     assert probe["handbook_in_prompt"] is False
 
 
@@ -59,6 +64,7 @@ def test_an_ask_engine_with_the_handbook_is_offered_and_told_about_it():
     probe = _probe("1", "1")
     assert probe["tools"] == [
         *probe["all"],
+        "resourcing_catalog",
         "resourcing_allocations",
         "resourcing_capacity",
         "search_hr_handbook",
