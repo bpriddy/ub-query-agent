@@ -54,6 +54,11 @@ def test_off_the_executor_is_offered_exactly_todays_tools_and_prompt():
 
 def test_on_resourcing_is_offered_and_explained_and_the_root_is_the_ask_turn():
     on = _probe("1")
-    assert on["tools"] == [*on["all"], "resourcing_allocations", "resourcing_capacity"]
+    assert on["tools"] == [
+        *on["all"],
+        "resourcing_catalog",
+        "resourcing_allocations",
+        "resourcing_capacity",
+    ]
     assert on["resourcing_in_prompt"] is True
     assert on["root"] == "AskTurn"

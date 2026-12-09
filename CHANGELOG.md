@@ -6,6 +6,15 @@ describe what controls were added; operational detail that could narrow
 an attacker's search space (which values lived where, timing of rotations,
 remaining exposures) lives in internal notes instead of this public log.
 
+### Changed (2026-12-09)
+
+- **Staffing questions are mapped onto what resourcing holds, not keywords (Anomaly-Technology/resourcing-aggregate#25).** Asked for "creatives with availability in London this week", Ava named 3 of 5: the evidence cap dropped most of London's capacity rows, and roles were matched by substring.
+  - **`resourcing_catalog`** (new tool) reads resourcing's data dictionary through UB (`/relay/resourcing/catalog`, field tiers applied): every view and column, what it means, and its values with counts. The executor prompt has it read first whenever a question names people, work or leave in its own words, choose every value the question means by meaning, pass them exactly, and say which values it counted.
+  - **`resourcing_capacity`** takes `roles` and `teams` as exact values from the catalog instead of `role` and `team` substrings. With an office, someone with no planner role is matched on a UB job title equal to one of the roles (`role_from: ub_title`). A warning says how many people have no role, and when nothing matched.
+  - **Evidence index:** rows of the resourcing tools are indexed whole, one entry per person instead of ~18 (`WHOLE_ROW_TOOLS`). The whole-row entry carries every field, so a whole office fits under `MAX_ENTRIES`. Other tools are unchanged.
+  - **Source name:** the resourcing tools report as `resourcing`, not `runn` (UB #302, which UB already accepts; the query service's list matches).
+  - The executor prompt says when `people_not_listed` cut the rows ("the 80 most available of 112").
+
 ### Changed (2026-12-08)
 
 - **Altitude score: the loop's budget and the critic's bar scale with how high-level the question is (#126).**

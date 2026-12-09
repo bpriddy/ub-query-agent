@@ -32,12 +32,12 @@ from pydantic import BaseModel, Field, model_validator
 
 from .answer import AnswerPayload, Fact
 
-# "runn" is resourcing's source (Runn is its only leg today). UB's /ask takes
-# it until UB #302's rename is used here, a separate change. `knowledge` is the
-# HR handbook UB relays from Drive (tools/handbook.py), reported `skipped` on an
-# engine that doesn't offer it.
-Source = Literal["ub", "runn", "workspace", "knowledge"]
-SOURCES: tuple[Source, ...] = ("ub", "runn", "workspace", "knowledge")
+# "resourcing" is the planners' source (Runn and Float, through resourcing;
+# UB #302 renamed it from "runn", which UB still accepts as an alias).
+# `knowledge` is the HR handbook UB relays from Drive (tools/handbook.py),
+# reported `skipped` on an engine that doesn't offer it.
+Source = Literal["ub", "resourcing", "workspace", "knowledge"]
+SOURCES: tuple[Source, ...] = ("ub", "resourcing", "workspace", "knowledge")
 
 SourceStatus = Literal["ok", "error", "timeout", "skipped"]
 

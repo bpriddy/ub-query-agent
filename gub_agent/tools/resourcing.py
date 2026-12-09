@@ -2,6 +2,9 @@
 resourcing.py — staffing and capacity for `/ask`, from resourcing (gub-agent#117).
 
 Tools:
+  resourcing_catalog      — the data dictionary: every view and column, what
+                            it means and the values it holds, read first to
+                            map a fuzzy question onto exact values
   resourcing_allocations  — who is on what, over which dates, for how many
                             hours a day, from the planners' assignments
   resourcing_capacity     — each person's capacity, confirmed, tentative and
@@ -38,14 +41,11 @@ from ._client import gub_get
 from .capacity import (
     MAX_ROWS,
     WEEKDAYS,
-    UbError,
     bounded,
     day_names,
     is_error,
     normalize,
     resolve_office,
-    staff_where,
-    term_matches,
     to_date,
     ub_directory,
     working_days,
@@ -548,15 +548,14 @@ def _hours(value: Any) -> float:
     return float(value) if isinstance(value, (int, float)) else 0.0
 
 
-def _has(stem: str, text: Any) -> bool:
-    """Resourcing's `.contains`, in code: case-insensitive substring."""
-    return bool(stem) and isinstance(text, str) and stem.lower() in text.lower()
+def _norm(value: Any) -> str:
+    """A label as compared: case and spacing ignored, nothing else."""
+    return " ".join(value.split()).lower() if isinstance(value, str) else ""
 
 
-def _title_matches(role: str, title: Any) -> bool:
-    """Does a UB job title answer to the role asked for? The same stem the
-    planner's role is filtered on, or the old tool's word-by-word match."""
-    return _has(_stem(role), title) or term_matches(role, title)
+def _exact(values: list[str] | None) -> set[str]:
+    """The labels asked for (`roles`, `teams`), as compared."""
+    return {_norm(v) for v in values or [] if _norm(v)}
 
 
 def _leave_text(leave: Any) -> str:
@@ -679,9 +678,9 @@ async def resourcing_capacity(
     start: str,
     end: str,
     office: str | None = None,
-    role: str | None = None,
+    roles: list[str] | None = None,
     skill: str | None = None,
-    team: str | None = None,
+    teams: list[str] | None = None,
     person: str | None = None,
     tool_context: Any = None,
 ) -> dict:
@@ -696,14 +695,20 @@ async def resourcing_capacity(
     capacity or underbooked, who is on the bench, how booked or utilized a
     team or office is, who is part-time, who is off or on leave in a period,
     whose contract ends, and who could cover for someone. One call covers
-    everyone; filter by office, role, skill, team or person as the question
+    everyone; filter by office, roles, skill, teams or person as the question
     says.
 
+    `roles` and `teams` are EXACT values, as resourcing holds them: take them
+    from `resourcing_catalog` (people.role, people.team), every value the
+    question means. A word the user said ("creatives") is not a value: never
+    pass it here unread.
+
     Examples:
-    - "who's free for art direction in LA next week?" → start="2026-11-23",
-      end="2026-11-27", office="LA", role="art director"
+    - "who's free for art direction in LA next week?" → resourcing_catalog
+      first, then start="2026-11-23", end="2026-11-27", office="LA",
+      roles=["Art Director", "Senior Art Director", "Associate Art Director"]
     - "how booked is the strategy team in Q1?" → start="2027-01-01",
-      end="2027-03-31", role="strategist"
+      end="2027-03-31", teams=["Strategy"]
     - "who has motion design skills and is free next week?" →
       skill="motion design", start/end the week
 
@@ -713,10 +718,11 @@ async def resourcing_capacity(
         office: A UB office as the user said it ("LA", "New York", "London").
             Planners hold no office: it comes from UB's staff directory,
             joined on email, then on name
-        role: A job role as the user said it ("art director", "strategy"):
-            the person's planner role, or failing that their UB job title
+        roles: Exact planner roles from resourcing_catalog (people.role):
+            a person matches when their planner role is one of them or, with
+            no planner role and an office given, their UB job title is
         skill: A planner skill ("motion design")
-        team: A planner team ("Design")
+        teams: Exact planner teams from resourcing_catalog (people.team)
         person: One person, by work email or name, for a question about them
             alone ("is Isaac overbooked before Christmas?")
 
@@ -732,7 +738,7 @@ async def resourcing_capacity(
         available_h, available_if_tentative_drops_h, utilization_pct,
         time_off_h, works (their working days), leave, holidays,
         contract_ends, projects (hours each, tentative marked), team, role,
-        role_from "ub_title" when only the UB job title matched the role, and
+        role_from "ub_title" when only the UB job title matched the roles, and
         flags (over_capacity, part_time, on_leave_whole_window,
         contract_ends_in_window, ...); and 'sources', each planner with its
         'as_of' (when resourcing last read it): cite it. 'no_record' lists UB
@@ -764,15 +770,14 @@ async def resourcing_capacity(
     # title, so it is a relay filter only when nothing else needs the roster.
     people_filter: dict[str, str] = {}
     shown_filters: dict[str, str] = {}
-    role_stem = _stem(role) if role else ""
-    if team:
-        people_filter["team.contains"] = _stem(team)
-        shown_filters["team"] = f"team contains {_stem(team)!r}"
+    role_set, team_set = _exact(roles), _exact(teams)
+    if team_set:
+        shown_filters["teams"] = ", ".join(sorted(teams or []))
     if skill:
         people_filter["skills.contains"] = _stem(skill)
         shown_filters["skill"] = f"skills contain {_stem(skill)!r}"
-    if role:
-        shown_filters["role"] = f"role contains {role_stem!r}, or the UB job title matches"
+    if role_set:
+        shown_filters["roles"] = ", ".join(sorted(roles or []))
     if office_rec is not None:
         shown_filters["office"] = office_rec.get("name")
 
@@ -806,29 +811,17 @@ async def resourcing_capacity(
     else:
         candidates = None
 
-    # Who is in scope is worked out here, from the roster, when an office or
-    # a role needs UB's staff; else the relay filters capacity itself.
+    # Who is in scope is worked out here, from the roster, when an office
+    # needs UB's staff; else the relay filters capacity itself, and roles and
+    # teams are matched on its rows below.
     wanted_keys: set[KeyT] | None = None
-    if office_rec is not None or role:
-        staff: list[dict] = []
-        if office_rec is not None:
-            directory = await ub_directory(tool_context, office_rec)
-            if is_error(directory):
-                return directory
-            if directory.truncated:
-                warnings.append("UB's staff list was cut short; some of the office may be missing.")
-            staff = directory.staff
-        else:
-            # Everyone whose UB title answers to the role: a role the planner
-            # holds differently (or not at all) still finds them.
-            try:
-                staff, cut = await staff_where({"title": {"like": f"%{role_stem}%"}}, tool_context)
-                if cut:
-                    warnings.append("UB's staff list was cut short; job titles may be missing.")
-            except UbError:
-                warnings.append(
-                    "UB's job titles could not be read; matched on the planner's role only."
-                )
+    if office_rec is not None:
+        directory = await ub_directory(tool_context, office_rec)
+        if is_error(directory):
+            return directory
+        if directory.truncated:
+            warnings.append("UB's staff list was cut short; some of the office may be missing.")
+        staff: list[dict] = directory.staff
         if candidates is None:
             roster = await _get(
                 f"{RELAY}/people", tool_context, is_archived="false", **people_filter
@@ -859,18 +852,20 @@ async def resourcing_capacity(
                 st, how = (same[0], "ub_name_match") if len(same) == 1 else (None, "")
             if st is not None:
                 matched_staff.add(st.get("id"))
-            if office_rec is not None and st is None:
+            if st is None:
                 if not p.get("email"):
                     no_email_unplaced += 1
                 continue
-            if role and not _has(role_stem, p.get("role")):
-                if st is None or not _title_matches(role, st.get("title")):
+            if team_set and _norm(p.get("team")) not in team_set:
+                continue
+            if role_set and _norm(p.get("role")) not in role_set:
+                # No planner role: their UB job title, when it is one of them.
+                if p.get("role") or _norm(st.get("title")) not in role_set:
                     continue
                 by_title.add(k)
             wanted_keys.add(k)
-            # A name match is said where it decided something: the office, or
-            # a role found on the UB title.
-            if st is not None and (office_rec is not None or k in by_title):
+            # A name match is said where it decided something: the office.
+            if st is not None:
                 match_how[k] = how
                 if how == "ub_name_match":
                     name_matched.append(p.get("name") or "")
@@ -885,11 +880,11 @@ async def resourcing_capacity(
                 f"UB's {office_rec.get('name')} staff, so they could not be matched to an office "
                 "and are left out; some may work there."
             )
-        if not team and not skill and not person:
+        if not team_set and not skill and not person:
             for st in staff:
                 if st.get("id") in matched_staff:
                     continue
-                if role and not _title_matches(role, st.get("title")):
+                if role_set and _norm(st.get("title")) not in role_set:
                     continue
                 entry = {"person": st.get("fullName"), "email": st.get("email"),
                          "title": st.get("title")}  # fmt: skip
@@ -914,10 +909,18 @@ async def resourcing_capacity(
 
     rows: list[dict] = []
     seen: set[KeyT] = set()
+    no_role = 0
     for c in capacity.rows:
         k = (str(c.get("source") or ""), str(c.get("personId") or ""))
         if k in seen or (wanted_keys is not None and k not in wanted_keys):
             continue
+        if office_rec is None and not person:
+            if team_set and _norm(c.get("team")) not in team_set:
+                continue
+            if role_set and _norm(c.get("role")) not in role_set:
+                if not c.get("role"):
+                    no_role += 1
+                continue
         seen.add(k)
         row = _capacity_row(c, s, e)
         if office_rec is not None:
@@ -1010,7 +1013,17 @@ async def resourcing_capacity(
     if skill and not rows and not person:
         warnings.append(
             f"No one in the planners has a skill like {skill!r}. Skills are the planners' own "
-            "(few are recorded); try the role instead."
+            "(few are recorded); try roles instead."
+        )
+    if role_set and no_role:
+        warnings.append(
+            f"{no_role} people in the planners have no role recorded, so they could not be "
+            "matched to the roles; some may be among them."
+        )
+    if (role_set or team_set) and not rows and not person:
+        warnings.append(
+            "No one holds those exact roles or teams. Check them against resourcing_catalog's "
+            "values; they must be written as it lists them."
         )
     if capacity.cut:
         warnings.append("Resourcing returned more people than one call reads; totals may be short.")
@@ -1019,4 +1032,109 @@ async def resourcing_capacity(
     return out
 
 
-RESOURCING_TOOLS = [resourcing_allocations, resourcing_capacity]
+# ── resourcing_catalog ────────────────────────────────────────────────────────
+
+
+def _catalog_column(c: dict, view: str, legs: list[str]) -> dict[str, Any]:
+    """One column for the model: what it means and what it holds, compact."""
+    out: dict[str, Any] = {"column": c.get("name"), "type": c.get("type")}
+    if c.get("description"):
+        out["about"] = c["description"]
+    col_legs = [str(leg.get("source")) for leg in c.get("legs") or [] if isinstance(leg, dict)]
+    if col_legs and sorted(col_legs) != sorted(legs):
+        out["only_in"] = ", ".join(col_legs)
+    values = c.get("values")
+    if isinstance(values, list) and values:
+        out["values"] = "; ".join(
+            f"{v.get('value')} ({v.get('count')})"
+            + (
+                ""
+                if sorted(v.get("legs") or []) == sorted(col_legs)
+                else f" [{', '.join(v.get('legs') or [])}]"
+            )
+            for v in values
+            if isinstance(v, dict)
+        )
+        if c.get("valuesNotShown"):
+            again = f"resourcing_catalog(view={view!r}, column={c.get('name')!r})"
+            out["more_values"] = f"{c['valuesNotShown']} more: {again}"
+    elif c.get("valuesOmitted"):
+        out["values"] = "not listed (an identifier or free text): filter it with a query"
+    rng = c.get("range")
+    if isinstance(rng, dict) and rng.get("min") is not None:
+        out["range"] = f"{rng.get('min')} .. {rng.get('max')}"
+    return out
+
+
+async def resourcing_catalog(
+    view: str | None = None,
+    column: str | None = None,
+    tool_context: Any = None,
+) -> dict:
+    """
+    What resourcing holds, before you query it: every view of the planners
+    (Runn and Float) and every column, what it means, and the values actually
+    in it with how many rows have each (roles, teams, tags, clients, leave
+    types, holiday names; dates and numbers as a range). Archived people are
+    not counted.
+
+    Call this FIRST for any staffing question that names a kind of person,
+    work or time off in the user's own words ("creatives", "designers",
+    "anyone senior", "off sick", "pitch work", "the Chevy team"): read the
+    values, choose every one the question means, and pass them exactly to
+    `resourcing_capacity` (`roles`, `teams`) or use them in your reading of
+    `resourcing_allocations`. Say in the answer which values you counted
+    ("creatives: Creative Director, Senior Creative, Senior Copywriter, …").
+    Judge by meaning, not spelling: a Senior Copywriter is a creative; a
+    Head of Design is a designer.
+
+    Args:
+        view: One view only ("people", "time_off", …): optional
+        column: With `view`, one column with ALL its values, when the overview
+            says there are more ("more_values")
+
+    Returns:
+        dict with 'views': each with 'view', 'about', 'rows' per planner and
+        'columns' (column, type, about, values "Senior Creative (9); …",
+        'only_in' when one planner has it, 'range', 'more_values'), and
+        'sources' (each planner's as_of). An 'error' dict when resourcing or
+        UB can't be read, with its 'code' and a 'hint'.
+    """
+    params: dict[str, str] = {}
+    if view:
+        params["view"] = view.strip().lower()
+    if column:
+        if not view:
+            return {"error": True, "status": 400, "message": "Give `view` with `column`."}
+        params["column"] = column.strip().lower()
+    got = await gub_get(f"{RELAY}/catalog", tool_context, **params)
+    if is_error(got):
+        return _with_hint(got)
+    read = _Read()
+    read.add_meta(got.get("meta"))
+    read.add_withheld(got.get("withheld"))
+    views_out = []
+    for v in (got.get("data") or {}).get("views") or []:
+        if not isinstance(v, dict):
+            continue
+        legs = [str(leg.get("source")) for leg in v.get("legs") or [] if isinstance(leg, dict)]
+        entry: dict[str, Any] = {
+            "view": v.get("view"),
+            "rows": ", ".join(
+                f"{leg.get('source')} {leg.get('rows')}"
+                for leg in v.get("legs") or []
+                if isinstance(leg, dict)
+            ),
+            "columns": [
+                _catalog_column(c, str(v.get("view")), legs)
+                for c in v.get("columns") or []
+                if isinstance(c, dict)
+            ],
+        }
+        if v.get("description"):
+            entry["about"] = v["description"]
+        views_out.append(entry)
+    return {"views": views_out, "sources": _sources(read), **_withheld(read)}
+
+
+RESOURCING_TOOLS = [resourcing_catalog, resourcing_allocations, resourcing_capacity]

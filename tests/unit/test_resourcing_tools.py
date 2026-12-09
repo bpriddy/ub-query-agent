@@ -9,8 +9,9 @@ each leg's `asOf`; ids are only unique within a leg; a date range reads the
 open-ended allocations apart and merges them; an office becomes UB staff,
 joined to the planner's people by email then by name, and capacity is read
 for those people only; who could not be placed is said; team and skill are
-`.contains` filters on the people, and role is the planner's role or else
-the UB job title (marked); rows carry confirmed and tentative hours,
+team and role are exact values (chosen from resourcing_catalog), a role
+matched on an equal UB job title when the planner has none (marked), and
+skill a `.contains` filter; rows carry confirmed and tentative hours,
 projects, leave, holidays, working days, part-time and contract end;
 paging follows `nextOffset` and stops at null (or at the page cap, said); a
 long `.in` list is split under the relay's length limit; and the relay's
@@ -31,6 +32,7 @@ from gub_agent.tools.resourcing import (
     _get,
     resourcing_allocations,
     resourcing_capacity,
+    resourcing_catalog,
 )
 from tests.helpers import resourcing_read
 
@@ -46,6 +48,7 @@ class FakeRelay:
         self.legs = legs
         self.calls: list[tuple[str, dict]] = []
         self.capacity: list[dict] | dict = []
+        self.catalog: dict = {}
         self.errors: dict[str, dict] = {}
         self.offices = [LA, LONDON]
         self.staff: list[dict] = []
@@ -65,6 +68,8 @@ class FakeRelay:
         if path == "/org/offices":
             return self.offices
         view = path.removeprefix("/relay/resourcing/")
+        if view == "catalog":
+            return self.catalog
         if view == "capacity":
             if isinstance(self.capacity, dict):
                 return self.capacity
@@ -375,94 +380,72 @@ async def test_an_office_becomes_ub_staff_joined_by_email_then_name(relay):
                                     "contract_version": 1}  # fmt: skip
 
 
-async def test_team_and_skill_are_contains_filters_on_people(relay):
+async def test_teams_are_exact_values_and_skill_a_contains_filter(relay):
     relay.capacity = [
         _cap("1", "Ana", "ana@anomaly.com", 40, 50, skills=["Motion Design"]),
         _cap("2", "Ben", "ben@anomaly.com", 40, 0, skills=["Motion Design", "CGI"]),
-        _cap("3", "Cy", "cy@anomaly.com", 40, 0, skills=["Copywriting"]),
+        {**_cap("3", "Cy", "cy@anomaly.com", 40, 0, skills=["Motion Design"]), "team": "Creatives"},
     ]
     result = await resourcing_capacity(
-        "2027-01-04", "2027-01-08", team="creatives", skill="motion design"
+        "2027-01-04", "2027-01-08", teams=["creative"], skill="motion design"
     )
     [call] = relay.sent("capacity")
-    assert call["team.contains"] == "creative" and call["skills.contains"] == "motion design"
-    assert result["filters"]["skill"] == "skills contain 'motion design'"
+    assert call["skills.contains"] == "motion design" and "team.contains" not in call
+    # "Creatives" is not "Creative": exact values, case and spacing aside.
+    assert [r["person"] for r in result["people"]] == ["Ben", "Ana"]
+    assert result["filters"]["teams"] == "creative"
     assert result["lists"][0]["over_capacity"] == "Ana"
     assert result["lists"][0]["nothing_booked"] == "Ben"
-    assert "over_capacity" in result["people"][-1]["flags"]
 
     relay.calls.clear()
     nobody = await resourcing_capacity("2027-01-04", "2027-01-08", skill="juggling")
     assert nobody["people"] == [] and any("juggling" in w for w in nobody["warnings"])
 
 
-async def test_role_matches_the_planner_role_or_else_the_ub_job_title(relay):
-    relay.staff = [
-        # Planner role "Designer", UB title "Head of Strategy": found by title.
-        _staff("s1", "Ryan Foster", "ryan@anomaly.com", LA, title="Head of Strategy"),
-        # No email in the planner: found by title through a unique name.
-        _staff("s2", "Jo Okafor", "jo@anomaly.com", LONDON, title="Strategy Director"),
-        # In UB as a strategist, with no planner record.
-        _staff("s3", "Rosa Diaz", "rosa@anomaly.com", LA, title="Strategist"),
-    ]
-    relay.legs = {
-        "runn": {
-            "people": [
-                _person("1", "Ana Strat", "ana@anomaly.com", role="Strategist"),
-                _person("2", "Ryan Foster", "ryan@anomaly.com", role="Designer"),
-                _person("3", "Jo Okafor", None, role=None),
-                _person("4", "Pat Design", "pat@anomaly.com", role="Designer"),
-            ]
-        }
-    }
+async def test_roles_are_exact_values_never_a_substring(relay):
     relay.capacity = [
-        {**_cap("1", "Ana Strat", "ana@anomaly.com", 40, 0), "role": "Strategist"},
-        {**_cap("2", "Ryan Foster", "ryan@anomaly.com", 40, 8), "role": "Designer"},
-        {**_cap("3", "Jo Okafor", None, 40, 16), "role": None},
-        {**_cap("4", "Pat Design", "pat@anomaly.com", 40, 0), "role": "Designer"},
+        {**_cap("1", "Ana", "ana@anomaly.com", 40, 0), "role": "Senior Copywriter"},
+        {**_cap("2", "Ben", "ben@anomaly.com", 40, 8), "role": "Creative Director"},
+        {**_cap("3", "Cy", "cy@anomaly.com", 40, 0), "role": "Creative Technologist"},
+        {**_cap("4", "Di", None, 40, 0), "role": None},
     ]
-
-    result = await resourcing_capacity("2027-01-04", "2027-01-08", role="strategy")
-
-    rows = {r["person"]: r for r in result["people"]}
-    assert set(rows) == {"Ana Strat", "Ryan Foster", "Jo Okafor"}
-    assert "role_from" not in rows["Ana Strat"]
-    assert rows["Ryan Foster"]["role_from"] == rows["Jo Okafor"]["role_from"] == "ub_title"
-    assert any("ub_title" in w and "Jo Okafor" in w for w in result["warnings"])
-    assert any("by name" in w and "Jo Okafor" in w for w in result["warnings"])
-    # One UB query, on the title's stem; capacity for the matched people only.
-    [ub] = [f for path, f in relay.calls if path == "/org/query"]
-    assert ub["title"] == {"like": "%strateg%"}
+    # The model chose these from resourcing_catalog: a copywriter is a
+    # creative though the word isn't in the title; "Creative Technologist"
+    # contains the word and was not chosen, so it is not counted.
+    result = await resourcing_capacity(
+        "2027-01-04", "2027-01-08", roles=["senior copywriter", "Creative  Director"]
+    )
+    assert [r["person"] for r in result["people"]] == ["Ana", "Ben"]
     [cap] = relay.sent("capacity")
-    assert cap["id.in"] == "1,2,3" and "role.contains" not in cap
-    assert result["filters"]["role"].startswith("role contains 'strateg'")
-    assert [p["person"] for p in result["no_record"]["people"]] == ["Rosa Diaz"]
+    assert not any(k.startswith("role") for k in cap)
+    assert result["filters"]["roles"] == "Creative  Director, senior copywriter"
+    assert any("1 people in the planners have no role" in w for w in result["warnings"])
+
+    nobody = await resourcing_capacity("2027-01-04", "2027-01-08", roles=["creatives"])
+    assert nobody["people"] == []
+    assert any("resourcing_catalog" in w for w in nobody["warnings"])
 
 
-async def test_role_falls_back_to_the_planner_role_alone_when_ub_cannot_be_read(relay):
-    relay.errors["/org/query"] = {"error": True, "status": 503, "message": "down"}
-    relay.legs = {"runn": {"people": [_person("1", "Ana", "ana@anomaly.com", role="Strategist"),
-                                      _person("2", "Ben", "ben@anomaly.com")]}}  # fmt: skip
-    relay.capacity = [{**_cap("1", "Ana", "ana@anomaly.com", 40, 0), "role": "Strategist"},
-                      _cap("2", "Ben", "ben@anomaly.com", 40, 0)]  # fmt: skip
-    result = await resourcing_capacity("2027-01-04", "2027-01-08", role="strategist")
-    assert [r["person"] for r in result["people"]] == ["Ana"]
-    assert any("job titles could not be read" in w for w in result["warnings"])
-
-
-async def test_an_office_and_a_role_match_the_offices_people_by_role_or_title(relay):
+async def test_an_office_and_roles_match_the_planner_role_or_an_equal_ub_title(relay):
     relay.staff = [
-        _staff("s1", "Marcus Bell", "marcus@anomaly.com", LA),
+        _staff("s1", "Marcus Bell", "marcus@anomaly.com", LA),  # UB: Art Director
         _staff("s2", "Dylan Cho", "dylan@anomaly.com", LA, title="Senior Designer"),
         _staff("s3", "Kai Nakamura", "kai@anomaly.com", LA, title="Art Director"),
+        _staff("s4", "Ria Sen", "ria@anomaly.com", LA, title="Associate Art Director"),
     ]
     relay.legs = {"runn": {"people": [
         _person("1", "Marcus Bell", "marcus@anomaly.com", role=None),
         _person("2", "Dylan Cho", "dylan@anomaly.com", role="Designer"),
+        _person("4", "Ria Sen", "ria@anomaly.com", role=None),
     ]}}  # fmt: skip
     relay.capacity = [_cap("1", "Marcus Bell", "marcus@anomaly.com", 40, 0),
-                      _cap("2", "Dylan Cho", "dylan@anomaly.com", 40, 0)]  # fmt: skip
-    result = await resourcing_capacity("2027-01-04", "2027-01-08", office="LA", role="art director")
+                      _cap("2", "Dylan Cho", "dylan@anomaly.com", 40, 0),
+                      _cap("4", "Ria Sen", "ria@anomaly.com", 40, 0)]  # fmt: skip
+    result = await resourcing_capacity(
+        "2027-01-04", "2027-01-08", office="LA", roles=["Art Director"]
+    )
+    # No planner role, UB title equal to the role: matched (and marked). A
+    # title that merely contains it (Associate Art Director) is not.
     assert [r["person"] for r in result["people"]] == ["Marcus Bell"]
     assert result["people"][0]["role_from"] == "ub_title"
     # UB staff there with that title and no planner record.
@@ -624,12 +607,14 @@ async def test_field_not_permitted_is_said_plainly_and_not_a_failed_source(relay
         "details": {"entity": "resourcing", "fields": ["role"]},
     }
     relay.errors["/relay/resourcing"] = refused
-    result = await resourcing_capacity("2026-11-23", "2026-11-27", role="designer")
+    result = await resourcing_capacity("2026-11-23", "2026-11-27", roles=["Designer"])
     assert result["code"] == "FIELD_NOT_PERMITTED"
     assert result["details"]["fields"] == ["role"]
     assert "not a failure" in result["hint"]
-    assert _counts_as_failure("runn", result) is False
-    assert _counts_as_failure("runn", {"error": True, "status": 403, "code": "RESOURCING_NO_GRANT"})
+    assert _counts_as_failure("resourcing", result) is False
+    assert _counts_as_failure(
+        "resourcing", {"error": True, "status": 403, "code": "RESOURCING_NO_GRANT"}
+    )
 
 
 def test_ub_error_details_are_kept():
@@ -649,3 +634,75 @@ def test_ub_error_details_are_kept():
     out = _error_dict(resp, "/relay/resourcing/records")
     assert out["code"] == "FIELD_NOT_PERMITTED"
     assert out["details"] == {"entity": "resourcing", "fields": ["records"]}
+
+
+# ── resourcing_catalog ────────────────────────────────────────────────────────
+
+
+async def test_the_catalog_is_read_through_ub_and_compacted_for_the_model(relay):
+    legs = [{"source": "runn", "rows": 160}, {"source": "float", "rows": 69}]
+    relay.catalog = {
+        "data": {
+            "views": [
+                {
+                    "view": "people",
+                    "description": "Everyone the planner schedules",
+                    "legs": legs,
+                    "columns": [
+                        {
+                            "name": "name",
+                            "type": "text",
+                            "legs": legs,
+                            "valuesOmitted": "identifier_or_free_text",
+                        },
+                        {
+                            "name": "role",
+                            "type": "text",
+                            "description": "Job title",
+                            "legs": legs,
+                            "values": [
+                                {
+                                    "value": "Creative Director",
+                                    "count": 17,
+                                    "legs": ["runn", "float"],
+                                },
+                                {"value": "Senior Copywriter", "count": 1, "legs": ["float"]},
+                            ],
+                            "valuesNotShown": 3,
+                        },
+                        {
+                            "name": "skills",
+                            "type": "list of text",
+                            "legs": [legs[0]],
+                            "values": [{"value": "Animation", "count": 1, "legs": ["runn"]}],
+                        },
+                    ],
+                }
+            ]
+        },
+        "meta": {"sources": [{"source": "runn", "asOf": AS_OF["runn"], "contractVersion": 1}]},
+        "withheld": ["people.email"],
+    }
+    result = await resourcing_catalog()
+    [people] = result["views"]
+    assert people["about"] == "Everyone the planner schedules"
+    assert people["rows"] == "runn 160, float 69"
+    name, role, skills = people["columns"]
+    assert name["values"].startswith("not listed")
+    assert role == {
+        "column": "role",
+        "type": "text",
+        "about": "Job title",
+        "values": "Creative Director (17); Senior Copywriter (1) [float]",
+        "more_values": "3 more: resourcing_catalog(view='people', column='role')",
+    }
+    assert skills["only_in"] == "runn"
+    assert result["sources"][0]["source"] == "runn"
+    assert result["withheld"] == ["people.email"]
+
+    await resourcing_catalog(view="People", column="Role")
+    assert relay.calls[-1] == ("/relay/resourcing/catalog", {"view": "people", "column": "role"})
+    assert (await resourcing_catalog(column="role"))["error"] is True
+    relay.errors["/relay/resourcing/catalog"] = {"error": True, "status": 403,
+                                                 "code": "RESOURCING_NO_GRANT"}  # fmt: skip
+    assert "hint" in await resourcing_catalog()

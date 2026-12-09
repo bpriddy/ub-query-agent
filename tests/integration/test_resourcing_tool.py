@@ -43,8 +43,8 @@ async def test_no_grant_comes_back_with_the_relays_code_and_fails_the_source(gub
     log.called("resourcing_allocations")
     log.answered("resourcing_allocations", result)
     reports = log.reports()
-    assert reports["runn"].status == "error"
-    assert reports["runn"].error.code == "RESOURCING_NO_GRANT"
+    assert reports["resourcing"].status == "error"
+    assert reports["resourcing"].error.code == "RESOURCING_NO_GRANT"
     assert reports["ub"].status == "skipped"
 
 
@@ -57,7 +57,7 @@ async def test_capacity_off_is_a_failed_source_not_a_crash(gub):
         },
     )
 
-    result = await resourcing_capacity("2026-12-01", "2026-12-31", team="Design")
+    result = await resourcing_capacity("2026-12-01", "2026-12-31", teams=["Design"])
 
     assert (result["error"], result["status"], result["code"]) == (
         True,
@@ -67,12 +67,12 @@ async def test_capacity_off_is_a_failed_source_not_a_crash(gub):
     [target] = [t for _, t in gub.targets if t.startswith("/relay/resourcing/capacity")]
     sent = parse_qs(urlsplit(target).query)
     assert sent["from"] == ["2026-12-01"] and sent["to"] == ["2026-12-31"]
-    assert sent["team.contains"] == ["Design"]
+    assert "team.contains" not in sent  # teams are matched exactly, on the rows
 
     log = SourceLog()
     log.called("resourcing_capacity")
     log.answered("resourcing_capacity", result)
-    assert log.reports()["runn"].error.code == "RESOURCING_CAPACITY_OFF"
+    assert log.reports()["resourcing"].error.code == "RESOURCING_CAPACITY_OFF"
 
 
 async def test_capacity_answers_with_the_legs_freshness(gub):
@@ -107,7 +107,7 @@ async def test_capacity_answers_with_the_legs_freshness(gub):
     log = SourceLog()
     log.called("resourcing_capacity")
     log.answered("resourcing_capacity", result)
-    assert log.reports()["runn"].status == "ok"
+    assert log.reports()["resourcing"].status == "ok"
 
 
 def test_a_ub_not_found_is_an_answer_not_a_failed_source():

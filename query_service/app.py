@@ -48,7 +48,7 @@ ASK_ANSWER_KEY = "ask_answer"
 #: Every `/ask` source, as gub_agent/schemas/ask.py SOURCES (this service
 #: doesn't import gub_agent; tests/unit/test_query_service_sources.py keeps
 #: the two equal).
-SOURCES = ("ub", "runn", "workspace", "knowledge")
+SOURCES = ("ub", "resourcing", "workspace", "knowledge")
 REUSE_NOTICE = {
     "code": "WORKSPACE_CONNECTION_REUSED",
     "message": "Using your existing Gemini Enterprise connection.",

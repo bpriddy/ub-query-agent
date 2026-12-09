@@ -76,11 +76,11 @@ PROGRESS_KEY = "progress"
 ASK_ANSWER_KEY = "ask_answer"
 
 #: The source behind each tool that does not read UB. Every other tool reads UB.
-#: The resourcing tools report as "runn" on the wire: UB's /ask accepts only
-#: ub|runn|workspace until UB #302 renames the source, in a separate change.
+#: The resourcing tools report as "resourcing" (UB #302).
 TOOL_SOURCE: dict[str, Source] = {
-    "resourcing_allocations": "runn",
-    "resourcing_capacity": "runn",
+    "resourcing_catalog": "resourcing",
+    "resourcing_allocations": "resourcing",
+    "resourcing_capacity": "resourcing",
     "search_hr_handbook": "knowledge",
 }
 
@@ -117,15 +117,15 @@ TOOL_PHRASES: dict[str, str] = {
     "similar_ideas": "Searching similar ideas",
     "similar_to_idea": "Searching ideas like this one",
     "find_files": "Searching file names",
+    "resourcing_catalog": "Reading what resourcing holds",
     "resourcing_allocations": "Checking staffing in resourcing",
     "resourcing_capacity": "Working out capacity in resourcing",
     "search_hr_handbook": "Searching the HR handbook",
 }
 
-# "runn" stays the wire name of the resourcing source until UB #302 (see TOOL_SOURCE).
 SOURCE_NAMES: dict[Source, str] = {
     "ub": "UB",
-    "runn": "Runn",
+    "resourcing": "resourcing (Runn and Float)",
     "workspace": "Workspace",
     "knowledge": "the HR handbook",
 }
