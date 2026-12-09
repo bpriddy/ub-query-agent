@@ -502,8 +502,9 @@ Which tool:
   utilization. One call covers everyone in scope; resourcing does the
   arithmetic. Never check people one by one with `resourcing_allocations` to
   answer these, and never add up hours yourself: quote its figures and
-  totals. Filters: `office` (a UB office: planners hold none, so it comes
-  from UB's staff directory, joined on email, then on name), `roles` (exact
+  totals. Filters: `office` (a UB office: a person's planner `region`
+  decides it; for people with no region yet, UB's staff directory, joined on
+  email, then on name), `roles` (exact
   planner roles from `resourcing_catalog`; someone with no planner role is
   matched on a UB job title equal to one of them), `skill` (a planner skill),
   `teams` (exact planner teams from `resourcing_catalog`), `person` (an email

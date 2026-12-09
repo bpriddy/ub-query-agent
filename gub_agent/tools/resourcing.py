@@ -621,6 +621,8 @@ def _capacity_row(c: dict, s: date, e: date) -> dict[str, Any]:
         "time_off_h": _hours(c.get("timeOffHours")),
         "source": c.get("source"),
     }
+    if c.get("region"):
+        row["region"] = c.get("region")
     by_day = c.get("hoursByWeekday")
     worked = c.get("workingDays")
     if isinstance(by_day, dict) and by_day:
@@ -716,8 +718,9 @@ async def resourcing_capacity(
         start: First day of the window (YYYY-MM-DD)
         end: Last day of the window (YYYY-MM-DD), at most 190 days on
         office: A UB office as the user said it ("LA", "New York", "London").
-            Planners hold no office: it comes from UB's staff directory,
-            joined on email, then on name
+            A person's planner `region` (a UB office name) decides it; for
+            people with no region yet, UB's staff directory, joined on
+            email, then on name
         roles: Exact planner roles from resourcing_catalog (people.role):
             a person matches when their planner role is one of them or, with
             no planner role and an office given, their UB job title is
@@ -852,7 +855,13 @@ async def resourcing_capacity(
                 st, how = (same[0], "ub_name_match") if len(same) == 1 else (None, "")
             if st is not None:
                 matched_staff.add(st.get("id"))
-            if st is None:
+            if p.get("region"):
+                # The planner's own region (a UB office name) is the truth;
+                # UB's directory is only the fallback for people without one.
+                if _norm(p.get("region")) != _norm(office_rec.get("name")):
+                    continue
+                how = "region"
+            elif st is None:
                 if not p.get("email"):
                     no_email_unplaced += 1
                 continue
@@ -860,12 +869,12 @@ async def resourcing_capacity(
                 continue
             if role_set and _norm(p.get("role")) not in role_set:
                 # No planner role: their UB job title, when it is one of them.
-                if p.get("role") or _norm(st.get("title")) not in role_set:
+                if p.get("role") or st is None or _norm(st.get("title")) not in role_set:
                     continue
                 by_title.add(k)
             wanted_keys.add(k)
             # A name match is said where it decided something: the office.
-            if st is not None:
+            if how != "region" and st is not None:
                 match_how[k] = how
                 if how == "ub_name_match":
                     name_matched.append(p.get("name") or "")

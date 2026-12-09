@@ -380,6 +380,39 @@ async def test_an_office_becomes_ub_staff_joined_by_email_then_name(relay):
                                     "contract_version": 1}  # fmt: skip
 
 
+async def test_a_planner_region_decides_the_office_before_ub_is_matched(relay):
+    relay.staff = [
+        _staff("s1", "Abi Weaver", "abi@anomaly.com", LONDON),  # UB's short name
+        _staff("s2", "Marcus Bell", "marcus@anomaly.com", LA),
+    ]
+    relay.legs = {
+        "float": {"people": [
+            # No email, and UB spells the name differently: placed by region.
+            _person("f1", "Abigail Weaver", None, region="London"),
+            # UB says LA, the planner says London: the planner's region wins.
+            _person("f2", "Marcus Bell", "marcus@anomaly.com", region="London"),
+        ]},
+        "runn": {"people": [
+            # No region yet: UB's directory places him, as before.
+            _person("r1", "Oliver Hughes", "oliver@anomaly.com"),
+            _person("r2", "Ana Elsewhere", "ana@anomaly.com", region="Los Angeles"),
+        ]},
+    }  # fmt: skip
+    relay.staff.append(_staff("s3", "Oliver Hughes", "oliver@anomaly.com", LONDON))
+    relay.capacity = [
+        _cap("f1", "Abigail Weaver", None, 40, 30, source="float", region="London"),
+        _cap("f2", "Marcus Bell", "marcus@anomaly.com", 40, 0, source="float", region="London"),
+        _cap("r1", "Oliver Hughes", "oliver@anomaly.com", 40, 40),
+        _cap("r2", "Ana Elsewhere", "ana@anomaly.com", 40, 0, region="Los Angeles"),
+    ]
+    result = await resourcing_capacity("2026-12-07", "2026-12-11", office="London")
+    assert {r["person"] for r in result["people"]} == {"Abigail Weaver", "Marcus Bell",
+                                                       "Oliver Hughes"}  # fmt: skip
+    abigail = next(r for r in result["people"] if r["person"] == "Abigail Weaver")
+    assert abigail["region"] == "London" and "office_from" not in abigail
+    assert not any("no email" in w for w in result.get("warnings", []))
+
+
 async def test_teams_are_exact_values_and_skill_a_contains_filter(relay):
     relay.capacity = [
         _cap("1", "Ana", "ana@anomaly.com", 40, 50, skills=["Motion Design"]),
