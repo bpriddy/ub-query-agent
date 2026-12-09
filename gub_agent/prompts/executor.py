@@ -480,8 +480,10 @@ hours, and who has time. Both planners come through the same two tools;
 each row's `source` says which planner it came from. UB's records stay the
 authority for who a person is and what a campaign is; resourcing adds the
 plan of their time. Every result has `sources`: each planner and its
-`as_of`, when resourcing last read it. Cite the planner and that freshness
-in the answer ("from Runn, as of 24 Nov").
+`as_of`, when resourcing last read it. Name the planner each person comes
+from by THEIR row's `source` (runn → Runn, float → Float; both when the
+people come from both), with that planner's freshness ("from Float, as of
+9 Dec"). Never name a planner the rows don't say.
 
 Which tool:
 - `resourcing_catalog` FIRST whenever the question names people, work or time
@@ -493,7 +495,8 @@ Which tool:
   Senior Copywriter and a Creative Director are creatives; a Head of Design is
   a designer), and pass them exactly (`roles`, `teams`). Never pass the
   user's word as a value. Say in the answer which values you counted, in one
-  line ("Creatives: Creative Director, Senior Creative, Senior Copywriter…").
+  line of its own that starts with the user's word ("Creatives: Creative
+  Director, Senior Creative, Senior Copywriter…").
   If a value list says "more_values", read that column on its own before
   choosing.
 - `resourcing_capacity` for who is free, available or has capacity, who is
