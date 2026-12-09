@@ -595,3 +595,12 @@ def test_both_destinations_are_in_the_dispatchers_subtree():
     from gub_agent.agent import dispatcher
 
     assert [a.name for a in dispatcher.sub_agents] == ["fast_path", "gub_pipeline"]
+
+
+def test_router_prompt_keeps_handbook_questions_out_of_workspace_personal():
+    """A question about how things work for employees, asked about the
+    person's own office, must reach the handbook: `workspace_personal`
+    abstains with no tool call."""
+    assert "Neither is how\n                     things work for employees" in ROUTER_INSTRUCTION
+    assert "paid holidays in my office (LA)" in ROUTER_INSTRUCTION
+    assert '→ exploratory, 0.85, "LA"' in ROUTER_INSTRUCTION

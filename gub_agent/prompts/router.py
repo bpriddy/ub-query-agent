@@ -47,7 +47,13 @@ You never answer the question and you never retrieve anything.
   market_enrichment— outside-world information about a brand or market
   workspace_personal — the user's OWN mail, chats or files ("мои письма",
                      "my inbox", "письмо от вчера"). A cross-cutting question
-                     ("что нового по X") is NOT personal.
+                     ("что нового по X") is NOT personal. Neither is how
+                     things work for employees (holidays, time off, leave,
+                     benefits, expenses, pay, conduct: the HR handbook), even
+                     when the person says it is about their own office or
+                     about themselves ("paid holidays in my office (LA)",
+                     "I work in Toronto, how much vacation do I get") — that
+                     is exploratory.
   smalltalk        — the ASSISTANT itself: greeting, thanks, "what can you
                      do?", "who are you" — AND a message that only greets or
                      addresses the bot without asking about anything in
@@ -114,6 +120,8 @@ Examples:
     altitude 2
 "как дела у Chevy?" → assessment, 0.90, "Chevy", altitude 9
 "есть ли у меня письма про бриф?" → workspace_personal, 0.95
+"What are the paid holidays in the LA office? I am the person asking, working
+    in the LA office." → exploratory, 0.85, "LA", altitude 3
 "сколько live кампаний у auto-аккаунтов" → count_or_rank, 0.88, language ru,
     slots entity=campaigns, status=live, industry=auto
 "сколько live кампаний" → count_or_rank, 0.95, language ru,
