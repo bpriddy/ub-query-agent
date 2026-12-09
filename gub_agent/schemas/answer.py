@@ -13,20 +13,17 @@ What the validators enforce (and why here, not in the gate):
 - FILLER — no preamble words (EN + RU) in headline / text / bullets. A filler
   opener survives any downstream check because it is "correct", just useless;
   rejecting it at parse time makes the retry feedback exact.
-- Budgets — headline ≤ 20 words, text block ≤ 60, bullet ≤ 25, ≤ 250 total of
-  headline + text + bullets. Follow-ups and assumptions are not in that total
-  (they are the buttons and the caveat, not the answer) but each has a bound of
-  its own, so leaving the total did not leave them unbounded: a follow-up ≤ 20
-  words, an assumption ≤ 40, for every answer. A RUNDOWN — an exploratory or
-  assessment question answered entity by entity — has its own, wider set:
-  bullet ≤ 40, ≤ 450 total (`RUNDOWN_BUDGETS`). Every number in it is at least
-  the standard one, so a payload valid under the standard budgets is valid as a
-  rundown. Which set applies is the format gate's call, not the payload's (see
-  `answer_budgets`). Nothing used to bound length at all (#5).
-- What a rundown does NOT enforce: how many bullets, in how many blocks. The
-  formatter prompt asks for at most 12 bullets in at most 2 bullet blocks, but
-  the contract's own limits (7 per block, 4 blocks, 450 words) are the bound —
-  a thirteenth bullet is not worth three rejected attempts and the template.
+- NO caps at this base level (#130): no word budget on the answer or on any
+  item of it (headline, text block, bullet, follow-up, assumption), and no
+  limit on how many blocks, bullets, table columns, follow-ups or assumptions
+  it has. How long the right answer is depends on the question and the data
+  (23 people free in an office are 23 entries); a limit belongs to a context —
+  a surface, an answer shape — never here. The word budgets (250 total, 450 for
+  a rundown, 20/60/25/40 per item) and the count limits came with the answer
+  contract (#22, after #5 found unbounded essays drove latency) and made answers
+  drop records and then explain the gap. Concision is the formatter prompt's to
+  ask for, and a surface's own limit (Chat: 100 widgets per card) is enforced,
+  visibly, by that surface.
 - Table shape — every row exactly as wide as the header. Google Chat renders
   no Markdown tables, so tables only exist as structured blocks the bot can
   turn into cards.
@@ -51,10 +48,7 @@ appear" rather than as a schema error.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
-from typing import Literal, NamedTuple
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -66,67 +60,17 @@ FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Budgets. Starting values — blend 06 ratifies them.
+# Used only by the format gate's TEMPLATE fallback (sent when the formatter
+# fails three times) to cut the executor's text into a headline and one text
+# block. They are the template's own shaping, never a check on an answer.
 HEADLINE_MAX_WORDS = 20
 TEXT_BLOCK_MAX_WORDS = 60
-BULLET_MAX_WORDS = 25
-# headline + text blocks + bullets. Follow-ups and assumptions are outside it.
-TOTAL_MAX_WORDS = 250
-
-# One follow-up is a button's label and one assumption a one-line caveat: both
-# left the 250 total in BE-5, and this is what keeps them from being unbounded.
-FOLLOW_UP_MAX_WORDS = 20
-ASSUMPTION_MAX_WORDS = 40
-
-# The rundown's (BE-5): one bullet per entity for an exploratory or assessment
-# question. Twelve bullets of 40 words would be 480, so the total binds first:
-# at 12 bullets a bullet averages ~35 words, and the formatter prompt says so.
-# The bullet COUNT is the prompt's to ask for (12) and not policed here.
-RUNDOWN_BULLET_MAX_WORDS = 40
-RUNDOWN_TOTAL_MAX_WORDS = 450
-
-
-class AnswerBudgets(NamedTuple):
-    """The two budgets that differ between a rundown and any other answer.
-    The headline (20), the text block (60), a follow-up and an assumption are
-    the same in both."""
-
-    bullet_words: int
-    total_words: int
-
-
-STANDARD_BUDGETS = AnswerBudgets(BULLET_MAX_WORDS, TOTAL_MAX_WORDS)
-RUNDOWN_BUDGETS = AnswerBudgets(RUNDOWN_BULLET_MAX_WORDS, RUNDOWN_TOTAL_MAX_WORDS)
-
-# The budgets the validators below apply. The payload cannot say which set it
-# is under — it is the QUESTION that decides, and the question is known to the
-# format gate, not to pydantic — and the formatter's `output_schema` is
-# validated by ADK with no context argument. So the gate sets this for exactly
-# the steps that validate (`answer_budgets`), and everything else, including
-# every caller that never heard of rundowns, gets the standard set unchanged.
-# Every rundown budget is at least the standard one, so a validation that misses
-# the setting is too strict, never too loose: a rundown-shaped payload is
-# rejected with the standard budgets' feedback and the formatter retries inside
-# them — today's shape.
-_BUDGETS: ContextVar[AnswerBudgets] = ContextVar("answer_budgets", default=STANDARD_BUDGETS)
-
-
-@contextmanager
-def answer_budgets(rundown: bool) -> Iterator[None]:
-    """Validate under the rundown's budgets (or the standard ones) for the
-    duration of the block. Synchronous and never held across a `yield`: the
-    caller's own context is back before anything else runs."""
-    token = _BUDGETS.set(RUNDOWN_BUDGETS if rundown else STANDARD_BUDGETS)
-    try:
-        yield
-    finally:
-        _BUDGETS.reset(token)
 
 
 def count_words(text: str) -> int:
     """Words = whitespace-separated tokens carrying at least one letter or
-    digit (same definition as the eval side's countWords, so budgets here and
-    metrics there agree)."""
+    digit (same definition as the eval side's countWords, so word counts here
+    and metrics there agree)."""
     return sum(1 for token in text.split() if re.search(r"[^\W_]", token, re.UNICODE))
 
 
@@ -139,20 +83,13 @@ def _reject_filler(text: str, where: str) -> str:
     return text
 
 
-def _reject_over_budget(text: str, limit: int, where: str) -> str:
-    words = count_words(text)
-    if words > limit:
-        raise ValueError(f"{where} is {words} words, over the {limit}-word budget")
-    return text
-
-
 class TableBlock(BaseModel):
-    """A real table (2-6 columns, any number of rows) — the bot renders it as a cardsV2
+    """A real table (2 or more columns, any number of rows) — the bot renders it as a cardsV2
     section because Chat renders no Markdown tables. The contract's convention
     puts the source evidence id in the last column."""
 
     kind: Literal["table"] = "table"
-    columns: list[str] = Field(min_length=2, max_length=6)
+    columns: list[str] = Field(min_length=2)
     # No upper bound: a "top 20" answer capped at ten rows contradicted its
     # own headline on screen (live 2026-09-16), and every cap we picked was
     # someone's next complaint. The only real limit is Chat's — 100 widgets
@@ -172,14 +109,13 @@ class TableBlock(BaseModel):
 
 class BulletBlock(BaseModel):
     kind: Literal["bullets"] = "bullets"
-    items: list[str] = Field(min_length=1, max_length=7)
+    items: list[str] = Field(min_length=1)  # no count limit at the base (#130)
 
     @field_validator("items")
     @classmethod
     def _items_clean(cls, items: list[str]) -> list[str]:
         for i, item in enumerate(items):
             _reject_filler(item, f"bullet {i}")
-            _reject_over_budget(item, _BUDGETS.get().bullet_words, f"bullet {i}")
         return items
 
 
@@ -191,7 +127,7 @@ class TextBlock(BaseModel):
     @classmethod
     def _text_clean(cls, text: str) -> str:
         _reject_filler(text, "text block")
-        return _reject_over_budget(text, TEXT_BLOCK_MAX_WORDS, "text block")
+        return text
 
 
 class Fact(BaseModel):
@@ -252,32 +188,18 @@ class AnswerPayload(BaseModel):
 
     kind: Literal["answer", "abstain", "clarify"] = "answer"
     headline: str
-    blocks: list[Block] = Field(default_factory=list, max_length=4)
+    blocks: list[Block] = Field(default_factory=list)  # no count limit at the base (#130)
     citations: list[str] = Field(default_factory=list)
     facts: list[Fact] = Field(default_factory=list)
-    assumptions: list[str] = Field(default_factory=list, max_length=2)
-    follow_ups: list[str] = Field(default_factory=list, max_length=3)
+    assumptions: list[str] = Field(default_factory=list)
+    follow_ups: list[str] = Field(default_factory=list)
     candidates: list[Candidate] = Field(default_factory=list)
 
     @field_validator("headline")
     @classmethod
     def _headline_clean(cls, text: str) -> str:
         _reject_filler(text, "headline")
-        return _reject_over_budget(text, HEADLINE_MAX_WORDS, "headline")
-
-    @field_validator("assumptions")
-    @classmethod
-    def _assumptions_bounded(cls, items: list[str]) -> list[str]:
-        for i, item in enumerate(items):
-            _reject_over_budget(item, ASSUMPTION_MAX_WORDS, f"assumption {i}")
-        return items
-
-    @field_validator("follow_ups")
-    @classmethod
-    def _follow_ups_bounded(cls, items: list[str]) -> list[str]:
-        for i, item in enumerate(items):
-            _reject_over_budget(item, FOLLOW_UP_MAX_WORDS, f"follow-up {i}")
-        return items
+        return text
 
     @model_validator(mode="after")
     def _contract(self) -> AnswerPayload:
@@ -305,26 +227,4 @@ class AnswerPayload(BaseModel):
         if self.candidates and self.kind != "clarify":
             raise ValueError('candidates are for kind="clarify" only')
 
-        budgets = _BUDGETS.get()
-        total = count_words(self.headline)
-        for block in self.blocks:
-            if isinstance(block, TextBlock):
-                total += count_words(block.text)
-            elif isinstance(block, BulletBlock):
-                total += sum(count_words(item) for item in block.items)
-            # A table is DATA, not prose. Counting its cells made the word
-            # budget the real cap on table length — a "top 20" answer blew
-            # 250 words on rows alone and was rejected, so the table silently
-            # shrank instead (live 2026-09-16). The budget governs how much
-            # the answer SAYS; how many rows it can show is the renderer's
-            # limit (Chat: 100 widgets per card), enforced visibly there.
-        # Follow-ups (2-3 are required) and assumptions (up to 2) are not in
-        # the total either: they are tappable buttons and a caveat, and
-        # counting them took ~20-30 words from every answer's body for text the
-        # reader does not read as the answer. They are bounded one by one
-        # instead (`_follow_ups_bounded`, `_assumptions_bounded`).
-        if total > budgets.total_words:
-            raise ValueError(
-                f"answer is {total} words total, over the {budgets.total_words} budget"
-            )
         return self

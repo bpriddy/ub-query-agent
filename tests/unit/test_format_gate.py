@@ -775,11 +775,12 @@ async def test_critic_gate_recognises_the_abstain_payload():
 # takes today's retry with today's feedback.
 
 EXEC_TEXT = "chevy is in good shape — the Q3 push is live."
-# 26 words: one over BULLET_MAX_WORDS, the q14 (2026-09-28) rejection.
-LONG_BULLET = "the Q3 push is live and " + " ".join(["moving"] * 20)
+# A field error the contract still makes: filler in a bullet. (These tests used
+# a 26-word bullet until #130 removed the word budgets.)
+BAD_BULLET = "sure, the Q3 push is live and moving"
 REJECTION = (
     "invalid payload — blocks.0.BulletBlock.items: Value error, "
-    "bullet 0 is 26 words, over the 25-word budget"
+    "bullet 0 contains filler ('sure') — answer directly, no preamble"
 )
 
 
@@ -848,8 +849,7 @@ async def _run_gate(monkeypatch, flag: str, script: list) -> tuple[list, Scripte
 
 
 def test_the_fixtures_carry_what_the_tests_are_about():
-    assert count_words(LONG_BULLET) == 26
-    assert _full_feedback(json.dumps(_bulleted(LONG_BULLET))) == REJECTION
+    assert _full_feedback(json.dumps(_bulleted(BAD_BULLET))) == REJECTION
     validate_schema(AnswerPayload, json.dumps(_bulleted()))  # the twin is valid
     assert gate_problems(AnswerPayload.model_validate(_bulleted()), _seed_index()) == []
 
@@ -859,7 +859,7 @@ async def test_early_abort_off_relays_every_formatter_event_as_today(monkeypatch
     """Flag off — 0, or anything but `contract`: every chunk of the rejected
     attempt is relayed, the attempt runs to its end, and the feedback is the
     full payload's."""
-    bad = json.dumps(_bulleted(LONG_BULLET), indent=2)
+    bad = json.dumps(_bulleted(BAD_BULLET), indent=2)
     good = json.dumps(_bulleted(), indent=2)
 
     events, formatter = await _run_gate(monkeypatch, flag, [Streamed(bad), Streamed(good)])
@@ -878,8 +878,8 @@ async def test_early_abort_off_relays_every_formatter_event_as_today(monkeypatch
 async def test_early_abort_never_stops_a_valid_payload(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger="gub_agent.agents.format_gate")
     good = json.dumps(_bulleted(), indent=2)
-    # control: the same shape with one bullet over budget is stopped
-    assert _ContractScan().feed(json.dumps(_bulleted(LONG_BULLET), indent=2)) == REJECTION
+    # control: the same shape with a filler bullet is stopped
+    assert _ContractScan().feed(json.dumps(_bulleted(BAD_BULLET), indent=2)) == REJECTION
 
     events, formatter = await _run_gate(monkeypatch, "contract", [Streamed(good, size=1)])
 
@@ -889,11 +889,11 @@ async def test_early_abort_never_stops_a_valid_payload(monkeypatch, caplog):
     assert not [line for line in _gate_lines(caplog) if "early abort" in line]
 
 
-async def test_early_abort_closes_a_26_word_bullet_before_citations_with_todays_feedback(
+async def test_early_abort_closes_a_filler_bullet_before_citations_with_todays_feedback(
     monkeypatch, caplog
 ):
     caplog.set_level(logging.INFO, logger="gub_agent.agents.format_gate")
-    bad = json.dumps(_bulleted(LONG_BULLET), indent=2)
+    bad = json.dumps(_bulleted(BAD_BULLET), indent=2)
     good = json.dumps(_bulleted(), indent=2)
 
     events, formatter = await _run_gate(monkeypatch, "contract", [Streamed(bad), Streamed(good)])
@@ -928,7 +928,7 @@ async def test_early_abort_retries_with_todays_request_and_stores_todays_events(
     session stores and the `attempt … rejected` line are those of flag off;
     only attempt 1 is closed early."""
     caplog.set_level(logging.INFO, logger="gub_agent.agents.format_gate")
-    bad = json.dumps(_bulleted(LONG_BULLET), indent=2)
+    bad = json.dumps(_bulleted(BAD_BULLET), indent=2)
     good = json.dumps(_bulleted(), indent=2)
     seen = {}
     for flag in ("0", "contract"):
@@ -948,7 +948,7 @@ async def test_early_abort_retries_with_todays_request_and_stores_todays_events(
 
 async def test_early_abort_a_partial_never_trips_the_payload_contract():
     """`_contract` judges a whole payload: any unfinished one fails it ("needs
-    at least one citation", "over the 250 budget"). Only field errors count."""
+    at least one citation"). Only field errors count."""
     valid = json.dumps(_bulleted())
     head = valid[: valid.index(', "citations"')]  # through the close of `blocks`
     with pytest.raises(ValidationError) as caught:
@@ -961,15 +961,10 @@ async def test_early_abort_a_partial_never_trips_the_payload_contract():
     assert scan.done  # decided at the close of `blocks`: nothing to report
     assert scan.feed(valid[len(head) :]) is None
 
-    # Over the 250-word total on headline + blocks alone: every field is within
-    # budget, so the scan must not abort — the full payload's check decides.
+    # A long answer (28 bullets of 25 words) is no error at all: there is no
+    # total (#130), so the scan does not abort it.
     blocks = [{"kind": "bullets", "items": [" ".join(["word"] * 25)] * 7}] * 4
     wordy = json.dumps({"kind": "answer", "headline": "chevy is in good shape", "blocks": blocks})
-    as_abstain = wordy.replace('"answer"', '"abstain"', 1)
-    with pytest.raises(ValidationError) as caught:
-        AnswerPayload.model_validate_json(as_abstain)
-    [err] = caught.value.errors()
-    assert err["loc"] == () and "705 words total, over the 250 budget" in err["msg"]
     scan = _ContractScan()
     assert scan.feed(wordy[:-1]) is None and scan.done
 
@@ -988,7 +983,7 @@ async def test_early_abort_skips_an_attempt_not_streamed_in_schema_order(monkeyp
     `kind` still to come, or a tail field ahead of `blocks`: the scan cannot
     vouch that the full payload has no other error, so the attempt runs to its
     end and is judged as today."""
-    payload = _bulleted(LONG_BULLET)
+    payload = _bulleted(BAD_BULLET)
     bad = json.dumps({key: payload[key] for key in order}, indent=2)
     in_order = json.dumps(payload, indent=2)
     assert _ContractScan().feed(in_order) == REJECTION  # control: schema order aborts
@@ -1002,7 +997,7 @@ async def test_early_abort_skips_an_attempt_not_streamed_in_schema_order(monkeyp
 async def test_early_abort_never_stops_a_fenced_payload(monkeypatch):
     """ADK strips a ```json fence before validating; the scan does not follow
     one, so a fenced attempt is judged whole, as today."""
-    bad = json.dumps(_bulleted(LONG_BULLET), indent=2)
+    bad = json.dumps(_bulleted(BAD_BULLET), indent=2)
     fenced = f"```json\n{bad}\n```"
     assert _ContractScan().feed(bad) == REJECTION  # control: unfenced aborts
 
@@ -1015,9 +1010,7 @@ async def test_early_abort_never_stops_a_fenced_payload(monkeypatch):
 async def test_early_abort_follows_chunk_boundaries_inside_escapes_and_keys(monkeypatch):
     """Escaped keys, `\\uXXXX`, an escaped quote and backslash, and a chunk
     boundary at every position — the feedback is always the full payload's."""
-    tricky = 'the café push is "live" — back\\slash and'
-    long_tricky = tricky + " moving" * (26 - count_words(tricky))
-    assert count_words(long_tricky) == 26
+    long_tricky = 'sure, the café push is "live" — back\\slash and moving'
 
     def encoded(first: str) -> str:
         text = json.dumps(_bulleted(first), ensure_ascii=True)
@@ -1079,7 +1072,7 @@ async def test_early_abort_on_every_attempt_ends_in_todays_template(monkeypatch,
     """Three aborted attempts end exactly as three rejected ones: two feedback
     events, the `attempts spent` line, the template render."""
     caplog.set_level(logging.INFO, logger="gub_agent.agents.format_gate")
-    bad = json.dumps(_bulleted(LONG_BULLET), indent=2)
+    bad = json.dumps(_bulleted(BAD_BULLET), indent=2)
     seen = {}
     for flag in ("0", "contract"):
         caplog.clear()
@@ -1179,7 +1172,7 @@ async def test_early_abort_through_a_real_formatter_closes_the_model_call(monkey
     the retry request, the stored session and the stream's non-partial events
     are flag off's."""
     caplog.set_level(logging.INFO)
-    bad = json.dumps(_bulleted(LONG_BULLET), indent=2)
+    bad = json.dumps(_bulleted(BAD_BULLET), indent=2)
     good = json.dumps(_bulleted(), indent=2)
     seen = {}
     for flag in ("0", "contract"):
@@ -1206,9 +1199,6 @@ async def test_early_abort_through_a_real_formatter_closes_the_model_call(monkey
                 user_id="u",
                 session_id=session.id,
                 new_message=genai_types.Content(
-                    # A lookup, not an open read: "how is chevy?" with no routed
-                    # intent is a rundown (BE-5), whose wider budgets would let
-                    # LONG_BULLET through and leave nothing to abort.
                     role="user",
                     parts=[genai_types.Part(text="is the Q3 push live?")],
                 ),

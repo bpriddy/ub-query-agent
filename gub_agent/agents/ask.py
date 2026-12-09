@@ -49,7 +49,7 @@ from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event, EventActions
 
 from .. import config
-from ..schemas.answer import AnswerPayload, answer_budgets
+from ..schemas.answer import AnswerPayload
 from ..schemas.ask import (
     SOURCES,
     AskError,
@@ -503,20 +503,13 @@ class AskTurn(BaseAgent):
                 actions=EventActions(state_delta=ws.session_delta),
             )
 
-        # The format gate accepted this payload, possibly under a rundown's
-        # wider word budgets, which it alone decides. Read it (and the
-        # response that carries its blocks) under those: every rundown budget
-        # is at least the standard one, so nothing the gate passed fails here.
-        # Under the standard budgets a 30-word bullet in a rundown used to
-        # crash the turn after the gate had passed it (Runn eval, run 1).
-        with answer_budgets(rundown=True):
-            response = build_response(
-                AnswerPayload.model_validate(payload),
-                evidence_index(ctx.invocation_id),
-                log,
-                conversation_id,
-                workspace_facts=ws.facts,
-            )
+        response = build_response(
+            AnswerPayload.model_validate(payload),
+            evidence_index(ctx.invocation_id),
+            log,
+            conversation_id,
+            workspace_facts=ws.facts,
+        )
         for source, report in response.sources.items():
             if report.status == "skipped":
                 continue
