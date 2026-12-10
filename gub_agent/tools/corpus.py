@@ -234,6 +234,17 @@ async def search(
         passages.append(row)
         if len(passages) >= MAX_PASSAGES:
             break
+    if not passages:
+        # Nothing grounded: say so plainly, once, and drop Gemini Enterprise's
+        # summary, which with nothing found is written from general knowledge.
+        return {
+            "passages": [],
+            "found": 0,
+            "message": (
+                f"{corpus.name} has nothing on this, or nothing the person can open. "
+                f"Do not search it again this turn: say so plainly."
+            ),
+        }
     # `_summary`: the evidence index and the grounding store skip `_` keys, so
     # the executor reads Gemini Enterprise's answer but can never cite it or
     # ground a number in it (agents/evidence_index.py).
@@ -307,10 +318,12 @@ def executor_guidance() -> str:
         "`_summary` is Gemini Enterprise's own answer: read it to understand, but",
         "a point it makes that no passage supports is left out. When a turn names one corpus",
         '(a slash command such as `/hr`, or "ask HR…"), only that corpus\'s tool',
-        "is offered: answer from it alone. Empty passages mean the corpus does not",
-        "cover it, or the person cannot open what does: say so plainly. If the tool",
-        "returns an error, say in one line that the corpus could not be searched,",
-        "with the reason it gave.",
+        "is offered: answer from it alone. Search each corpus once per turn: it",
+        "plans its own search, so a second try in other words finds nothing new.",
+        "`found: 0` means the corpus does not cover it, or the person cannot open",
+        "what does: say so plainly, and never fill the gap from general knowledge.",
+        "If the tool returns an error, say in one line that the corpus could not be",
+        "searched, with the reason it gave.",
     ]
     return "\n".join(lines) + "\n"
 

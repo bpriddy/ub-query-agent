@@ -251,3 +251,31 @@ def test_the_prompts_are_generated_from_the_registry():
         assert c.id in note
     assert "also hr, handbook" in note
     assert "{" not in guidance + note  # ADK state injection must find nothing
+
+
+# ── nothing found, and one search per corpus ─────────────────────────────────
+
+
+def test_nothing_found_is_said_plainly_without_the_summary(monkeypatch):
+    # With nothing grounded, Gemini Enterprise's summary is general knowledge
+    # (#133 review: made-up case studies on /ci), so it is dropped.
+    empty = workspace.WorkspaceResult(text="Here are three case studies…", passages=[])
+    out, _ = _run(monkeypatch, "search_dna", "angry clients", result=empty)
+    assert out["passages"] == [] and out["found"] == 0
+    assert "_summary" not in out
+    assert "Do not search it again" in out["message"]
+
+
+def test_a_corpus_is_searched_once_per_pass():
+    from gub_agent.agents.circuit_breaker import circuit_breaker, reset_tool_budget
+
+    ctx = SimpleNamespace(invocation_id="inv-once", state={})
+    reset_tool_budget(ctx)
+    dna = SimpleNamespace(name="search_dna")
+    ci = SimpleNamespace(name="search_central_intelligence")
+    assert circuit_breaker(dna, {"question": "angry clients"}, ctx) is None
+    again = circuit_breaker(dna, {"question": "difficult clients"}, ctx)
+    assert again is not None and again["code"] == "CORPUS_ALREADY_SEARCHED"
+    assert circuit_breaker(ci, {"question": "angry clients"}, ctx) is None
+    reset_tool_budget(ctx)  # a critic retry is a new pass
+    assert circuit_breaker(dna, {"question": "angry clients"}, ctx) is None
