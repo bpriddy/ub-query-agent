@@ -527,6 +527,15 @@ KNOWLEDGE_SOURCE: bool = os.environ.get("KNOWLEDGE_SOURCE", "0").lower() in (
     "yes",
 )
 
+# The corpora as /ask sources (tools/corpus.py): one Gemini Enterprise app per
+# corpus (bpriddy/gemini-drives), searched with streamAssist as the person,
+# with the Google token this service mints into temp:workspace_token (the
+# connection's discoveryengine scope; no Drive scope). Offered only on the /ask
+# engine (ASK_CONTRACT) and only when on. Each corpus is a `search_<id>` tool;
+# its facts report as `workspace`, which UB already knows. Off, the default,
+# the engine's tools and prompts are unchanged. Read at import.
+CORPUS_SOURCE: bool = os.environ.get("CORPUS_SOURCE", "0").lower() in ("1", "true", "yes")
+
 # Workspace as a /ask source (gub-agent#90, agents/workspace.py): Gemini
 # Enterprise's streamAssist, called as the person with the token the query
 # agent service puts in `temp:workspace_token`. WORKSPACE_ENGINE is the Gemini

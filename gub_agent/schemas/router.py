@@ -154,6 +154,13 @@ class RouterDecision(BaseModel):
     slots: Slots = Field(default_factory=Slots)
     missing_slots: list[str] = Field(default_factory=list)
     language: Literal["ru", "en"] = "en"
+    # The corpus the person explicitly addressed ("ask HR…"), by id, or None
+    # (tools/corpus.py). Optional and a free string HERE on purpose, like
+    # `altitude`: an unknown value must not fail the decision. Code keeps it
+    # only if it names a known corpus, and a slash command overrides it
+    # (`agents/router.py:decision_from`). The router is told about it only
+    # where corpora are offered; elsewhere it stays null.
+    corpus: str | None = None
 
 
 # The decision the dispatcher uses when the router's output does not validate

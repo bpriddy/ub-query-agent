@@ -6,6 +6,15 @@ describe what controls were added; operational detail that could narrow
 an attacker's search space (which values lived where, timing of rotations,
 remaining exposures) lives in internal notes instead of this public log.
 
+### Added (2026-12-10)
+
+- **Corpora as /ask sources (`CORPUS_SOURCE`, on in prod).** A corpus is a curated set of documents on shared drives with its own Gemini Enterprise app (bpriddy/gemini-drives): `anoma` (the HR handbook's office folders), `dna` (DNA's learning sessions) and `central-intelligence`. Gemini Enterprise searches it as the person, so Drive decides what they can read.
+  - **Tools** (`tools/corpus.py`): one `search_<id>` per corpus, generated from `corpus_registry.py` (vendored from gemini-drives' registry until UB serves `/corpora`). Each calls `agents/workspace.stream_assist` on its own engine and store with the token the query service already mints; no Drive scope. Grounded passages become `<document id>#<n>` evidence rows, like the handbook's. Facts report as `workspace` (UB reads an unknown source as `ub`) with a `document` ref; Gemini Enterprise's own summary is never a fact.
+  - **Targeting:** `/<alias> …` at the start of a message (`/hr`, `/handbook`, `/dna`, `/ci`) names a corpus, matched strictly in code. Plain words ("ask HR what…") are the router's: `RouterDecision.corpus`, kept only for a known corpus. `decision_from` settles it (a slash command wins and counts before the router answers), the dispatcher sends such a turn down the deep path, and `corpus_gate` offers that corpus's tool alone.
+  - **Prompts:** the executor's corpus section and the router's `corpus` note are generated from the registry and appended only where corpora are offered; elsewhere both prompts are unchanged.
+  - Taras's HR handbook relay (`search_hr_handbook`, `KNOWLEDGE_SOURCE`) is unchanged and runs beside `search_anoma`.
+  - Each asker needs a Gemini Enterprise licence in the project; without one a corpus reports an error and the answer goes on without it.
+
 ### Changed (2026-12-09)
 
 - **A handbook question about the person's own office reaches the handbook.** Ava asks UB in full, "What are the paid holidays in the LA office? I am the person asking, working in the LA office.", and the router read "my own" as `workspace_personal`, which abstains with no model and no tool call (`NO_COMPANY_RECORDS`). On dev, 2 of 3 such asks never searched the handbook. The router prompt now says that how things work for employees (holidays, time off, leave, benefits, expenses, pay, conduct) is never personal, even about the person's own office, and adds that question as an example of `exploratory`. The router base prompt hash is re-pinned in `test_tenant.py`.
