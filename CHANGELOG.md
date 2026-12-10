@@ -6,6 +6,12 @@ describe what controls were added; operational detail that could narrow
 an attacker's search space (which values lived where, timing of rotations,
 remaining exposures) lives in internal notes instead of this public log.
 
+### Fixed (2026-12-10)
+
+- **A corpus is searched once a turn, and "nothing found" is said plainly (#133 review).** On `/ci` the executor searched an empty corpus four times, hit the round cap and timed out at 120 s.
+  - **`circuit_breaker`** refuses a second search of the same corpus in a pass (`CORPUS_ALREADY_SEARCHED`): Gemini Enterprise plans its own search, so other words find nothing new. A critic retry is a new pass.
+  - **An empty result** is `{"passages": [], "found": 0, "message": …}` telling the executor not to search again and to say so, and it drops Gemini Enterprise's summary, which with nothing found was written from general knowledge (made-up case studies). The executor prompt says never to fill the gap from general knowledge.
+
 ### Added (2026-12-10)
 
 - **Corpora as /ask sources (`CORPUS_SOURCE`, on in prod).** A corpus is a curated set of documents on shared drives with its own Gemini Enterprise app (bpriddy/gemini-drives): `anoma` (the HR handbook's office folders), `dna` (DNA's learning sessions) and `central-intelligence`. Gemini Enterprise searches it as the person, so Drive decides what they can read.

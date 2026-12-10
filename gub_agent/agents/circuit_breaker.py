@@ -15,7 +15,13 @@ None → the tool runs normally):
    in a confident list of near-matches under a "not found" headline. A query
    whose words are a subset of one already tried this pass is refused.
 
-3. CIRCUIT BREAKER — a hard cap on tool calls per executor pass. Analytical /
+3. ONE SEARCH PER CORPUS — a corpus (tools/corpus.py) is searched by Gemini
+   Enterprise's own agentic search, so asking it again in other words finds
+   nothing new; measured on `/ci`: four searches of an empty result, the round
+   cap, a 120 s timeout. A second search of the same corpus in a pass is
+   refused.
+
+4. CIRCUIT BREAKER — a hard cap on tool calls per executor pass. Analytical /
    resourcing questions were measured fanning out to 15-20 calls (each ≈ a full
    model round trip). Past the cap we stop dispatching and tell the executor to
    synthesize from what it has.
@@ -37,6 +43,7 @@ import re
 from collections import OrderedDict
 from typing import Any
 
+from ..tools import corpus
 from .altitude import BASE_CALLS, limits_of
 
 # Healthy questions use 2-8 calls; pathological fan-out hit 15-20. 8 leaves
@@ -55,7 +62,7 @@ _MAX_TRACKED = 256
 def _budget(invocation_id: str) -> dict:
     b = _BUDGETS.get(invocation_id)
     if b is None:
-        b = {"count": 0, "seen": set(), "file_queries": []}
+        b = {"count": 0, "seen": set(), "file_queries": [], "corpora": set()}
         _BUDGETS[invocation_id] = b
     _BUDGETS.move_to_end(invocation_id)
     while len(_BUDGETS) > _MAX_TRACKED:
@@ -147,7 +154,23 @@ def circuit_breaker(tool: Any, args: dict, tool_context: Any) -> dict | None:
                     }
             budget["file_queries"].append(tokens)
 
-    # 3) Circuit breaker — hard per-pass tool budget.
+    # 3) One search per corpus per pass (see the module docstring).
+    if tool_name in corpus.TOOL_NAMES:
+        if tool_name in budget["corpora"]:
+            name = corpus.BY_TOOL[tool_name].name
+            return {
+                "error": True,
+                "code": "CORPUS_ALREADY_SEARCHED",
+                "message": (
+                    f"You already searched {name} this turn. It plans its own "
+                    f"search, so asking again in other words finds nothing new. "
+                    f"Answer from the passages you have; if there were none, say "
+                    f"{name} does not cover it."
+                ),
+            }
+        budget["corpora"].add(tool_name)
+
+    # 4) Circuit breaker — hard per-pass tool budget.
     budget["count"] += 1
     cap = limits_of(tool_context).calls
     if budget["count"] > cap:
