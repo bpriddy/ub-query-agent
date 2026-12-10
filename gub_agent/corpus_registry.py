@@ -1,3 +1,4 @@
+# ruff: noqa: E501 — generated JSON; its lines are as gemini-drives writes them.
 """
 corpus_registry.py — the corpora this engine may search, GENERATED. Do not edit.
 
@@ -12,7 +13,7 @@ and can drop loose data files (prompts/__init__.py). Temporary: the query
 agent reads the person's corpora from UB (GET /corpora) once UB serves them.
 """
 
-REGISTRY_JSON = r'''
+REGISTRY_JSON = r"""
 {
   "version": 1,
   "environment": "prod",
@@ -66,4 +67,4 @@ REGISTRY_JSON = r'''
     }
   ]
 }
-'''
+"""

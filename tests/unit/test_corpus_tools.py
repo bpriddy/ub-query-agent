@@ -40,9 +40,7 @@ def test_the_shipped_registry_names_one_tool_per_corpus():
 
 
 def test_each_tool_takes_the_question_and_office_only_where_the_corpus_does():
-    params = {
-        t.__name__: list(inspect.signature(t).parameters) for t in corpus.CORPUS_TOOLS
-    }
+    params = {t.__name__: list(inspect.signature(t).parameters) for t in corpus.CORPUS_TOOLS}
     assert params["search_anoma"] == ["question", "office", "tool_context"]
     assert params["search_dna"] == ["question", "tool_context"]
 

@@ -34,8 +34,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from .. import config
 from ..agents import workspace
@@ -261,9 +262,7 @@ def _tool_doc(corpus: Corpus) -> str:
 def _make_tool(corpus: Corpus) -> Callable[..., Any]:
     if "office" in corpus.context:
 
-        async def tool(
-            question: str, office: str | None = None, tool_context: Any = None
-        ) -> dict:
+        async def tool(question: str, office: str | None = None, tool_context: Any = None) -> dict:
             return await search(corpus, question, office, tool_context)
 
     else:
@@ -304,7 +303,7 @@ def executor_guidance() -> str:
         "cite the passage rows you use and name each document by its title. Never",
         "cite `answer` itself: it is Gemini Enterprise's summary, and a point it",
         "makes that no passage supports is left out. When a turn names one corpus",
-        "(a slash command such as `/hr`, or \"ask HR…\"), only that corpus's tool",
+        '(a slash command such as `/hr`, or "ask HR…"), only that corpus\'s tool',
         "is offered: answer from it alone. Empty passages mean the corpus does not",
         "cover it, or the person cannot open what does: say so plainly. If the tool",
         "returns an error, say in one line that the corpus could not be searched,",

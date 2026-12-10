@@ -65,9 +65,7 @@ def test_nothing_is_targeted_where_corpora_are_off(monkeypatch):
 def test_a_targeted_turn_takes_the_deep_path_whatever_its_intent():
     assert choose(RouterDecision(intent="smalltalk", confidence=0.9)) == SMALLTALK
     assert choose(RouterDecision(intent="smalltalk", confidence=0.9, corpus="dna")) == DEEP
-    lookup = RouterDecision(
-        intent="account_facts", confidence=0.9, entity_surface="X", corpus="ci"
-    )
+    lookup = RouterDecision(intent="account_facts", confidence=0.9, entity_surface="X", corpus="ci")
     assert choose(lookup) == DEEP
 
 

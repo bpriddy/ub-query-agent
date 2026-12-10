@@ -110,8 +110,7 @@ from .sandbox import (
     sandbox_instruction,
 )
 from .tenant import tenant_instruction
-from .tools import ALL_TOOLS
-from .tools import corpus
+from .tools import ALL_TOOLS, corpus
 from .tools.handbook import HANDBOOK_TOOLS
 from .tools.resourcing import RESOURCING_TOOLS
 
