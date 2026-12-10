@@ -64,7 +64,7 @@ from ..schemas.ask import (
     SourceReport,
     SourceStatus,
 )
-from ..tools import handbook
+from ..tools import corpus, handbook
 from . import workspace
 from .evidence_index import evidence_index
 from .formatter import ANSWER_STATE_KEY
@@ -82,6 +82,9 @@ TOOL_SOURCE: dict[str, Source] = {
     "resourcing_allocations": "resourcing",
     "resourcing_capacity": "resourcing",
     "search_hr_handbook": "knowledge",
+    # A corpus is Gemini Enterprise over Workspace, scoped (tools/corpus.py);
+    # UB reads a source it does not know as `ub`, so it reports as `workspace`.
+    **{name: "workspace" for name in corpus.TOOL_NAMES},
 }
 
 #: The UB record type each tool's rows are. `find` and `org_query` span types,
@@ -121,6 +124,7 @@ TOOL_PHRASES: dict[str, str] = {
     "resourcing_allocations": "Checking staffing in resourcing",
     "resourcing_capacity": "Working out capacity in resourcing",
     "search_hr_handbook": "Searching the HR handbook",
+    **{c.tool_name: f"Searching {c.name}" for c in corpus.CORPORA},
 }
 
 SOURCE_NAMES: dict[Source, str] = {
@@ -198,12 +202,22 @@ def _field(index: dict[str, dict[str, Any]], key: str) -> str | None:
 
 
 def _handbook_ref(evidence_id: str, index: dict[str, dict[str, Any]]) -> Ref | None:
-    """The document a handbook fact's passage came from. The document id is in
-    the passage's row id itself, so a ref survives even when the index cap
-    evicted the row's field entries; title and link come along when present."""
+    """The document a handbook fact's passage came from."""
+    return _passage_ref(evidence_id, index, handbook.document_of)
+
+
+def _passage_ref(
+    evidence_id: str,
+    index: dict[str, dict[str, Any]],
+    document_of: Any,
+) -> Ref | None:
+    """The document a passage fact came from (the handbook's or a corpus's).
+    The document id is in the passage's row id itself, so a ref survives even
+    when the index cap evicted the row's field entries; title and link come
+    along when present."""
     tool = _tool_of(evidence_id, index)
     row = evidence_id[len(tool) + 1 :].split(":", 1)[0]
-    document = handbook.document_of(row)
+    document = document_of(row)
     if document is None:
         return None
     prefix = f"{tool}:{row}"
@@ -294,6 +308,14 @@ def build_response(
     for fact in payload.facts:
         tool = _tool_of(fact.evidence_id, index)
         source = source_of(tool)
+        if tool in corpus.TOOL_NAMES:
+            ref = _passage_ref(fact.evidence_id, index, corpus.document_of)
+            if ref is None:
+                # Not a passage row (a malformed id): no document to name, so
+                # it is not offered as a corpus fact.
+                continue
+            facts.append(AskFact(**fact.model_dump(), source=source, ref=ref))
+            continue
         if source == "knowledge":
             ref = _handbook_ref(fact.evidence_id, index)
             if ref is None:

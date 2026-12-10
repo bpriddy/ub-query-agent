@@ -51,6 +51,7 @@ from ..sandbox import (
 )
 from ..schemas.router import FALLBACK_DECISION, RouterDecision
 from ..tenant import tenant_instruction
+from ..tools import corpus
 from .context_pruning import (
     strip_prior_turn_tool_parts,
     strip_prior_turn_tool_text,
@@ -104,8 +105,14 @@ router_agent = LlmAgent(
     # InstructionProvider — appends today's date deterministically per request.
     # Wrapped for tenancy OUTSIDE the sandbox wrapper; no tenant in state =
     # the inner text unchanged (gub_agent/tenant.py).
+    # The corpus note (tools/corpus.py) only where corpora are offered.
     instruction=tenant_instruction(
-        sandbox_instruction(with_current_date(ROUTER_INSTRUCTION), role="router")
+        sandbox_instruction(
+            with_current_date(
+                ROUTER_INSTRUCTION + (corpus.router_note() if corpus.enabled() else "")
+            ),
+            role="router",
+        )
     ),
     # Thinking off (thinking_budget=0; LOW with ROUTER_THINKING_OFF=0), from
     # sandbox.py so the provenance can't drift from what runs. The router exists
@@ -233,10 +240,23 @@ def decision_from(ctx: InvocationContext, *, log: bool = True) -> RouterDecision
     """This turn's RouterDecision, with `entity_type` read off the bot's prefix
     (`with_entity_type`). See `_decision_read` for where the decision itself
     comes from, and for `log` (False for a second reader of the same turn)."""
-    decision = _decision_read(ctx, log=log)
+    decision = with_corpus(_decision_read(ctx, log=log), ctx)
     if not decision.entity_id and decision.entity_type is None:
         return decision  # the common turn: nothing to type, nothing to parse
     return with_entity_type(decision, user_text(ctx))
+
+
+def with_corpus(decision: RouterDecision, ctx: InvocationContext) -> RouterDecision:
+    """The decision with `corpus` settled in code (tools/corpus.py:target_of):
+    a slash command at the start of the message wins, else the router's value
+    if it names a known corpus, else None. Where corpora are not offered it is
+    always None. Read here, the one reader every consumer shares, so the
+    dispatcher, the speculative root and the tool gate agree; and a slash
+    command counts even before the router has answered."""
+    target = corpus.target_of(decision.corpus, user_text(ctx)) if corpus.enabled() else None
+    if target == decision.corpus:
+        return decision
+    return decision.model_copy(update={"corpus": target})
 
 
 def _decision_read(ctx: InvocationContext, *, log: bool = True) -> RouterDecision:

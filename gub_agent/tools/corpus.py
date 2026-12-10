@@ -1,0 +1,334 @@
+"""
+corpus.py — the corpora as /ask sources: one Gemini Enterprise app each,
+searched as the person (bpriddy/gemini-drives).
+
+A corpus is a curated set of documents on shared drives (the HR handbook, DNA's
+learning sessions, Central Intelligence's work library). Each has its own
+Gemini Enterprise app holding one Drive data store filtered to its drives, so
+Gemini Enterprise's agentic search does the finding and Drive's sharing decides
+what the person can read. This module turns the registry (corpus_registry.py)
+into:
+
+  * one tool per corpus, `search_<id>`, calling `agents/workspace.stream_assist`
+    on that corpus's engine and store with the turn's Google token
+    (`temp:workspace_token`, the connection's discoveryengine scope);
+  * the executor's guidance and the router's note, generated from the
+    registry, so no corpus is named in code;
+  * targeting: a turn can name one corpus, and then only that corpus's tool is
+    offered (agents/tool_gate.py:corpus_gate). Two ways to name one:
+      - a slash command, matched STRICTLY here: the message starts with
+        `/<alias>` (`/hr what is the PTO policy`);
+      - plain words ("ask HR what…", "what does DNA say about…"), which are
+        the router's job, never string matching: it sets
+        RouterDecision.corpus, and `target_of` keeps it only if it names a
+        known corpus. A slash command wins over the router.
+
+Each passage Gemini Enterprise grounded its answer in is one evidence row,
+`<document id>#<n>`, like the handbook's (tools/handbook.py), so a cited fact
+maps back to its document. Facts report as the `workspace` source: it IS
+Gemini Enterprise over Workspace, and UB reads an unknown source as `ub`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from .. import config
+from ..agents import workspace
+from ..corpus_registry import REGISTRY_JSON
+
+logger = logging.getLogger(__name__)
+
+#: A question as sent to Gemini Enterprise.
+MAX_QUESTION = 2000
+#: Gemini Enterprise's own answer, as the model sees it.
+MAX_ANSWER = 4000
+#: One passage, as the model sees it.
+MAX_TEXT = 1500
+#: Passages per call.
+MAX_PASSAGES = 12
+
+_SLASH = re.compile(r"^\s*/([A-Za-z][A-Za-z0-9-]*)(?:\s+(.*))?\s*$", re.DOTALL)
+_UNSAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
+
+
+@dataclass(frozen=True)
+class Corpus:
+    id: str
+    name: str
+    description: str
+    instructions: str
+    aliases: tuple[str, ...]
+    context: tuple[str, ...]
+    engine: str
+    data_store: str
+
+    @property
+    def tool_name(self) -> str:
+        return "search_" + self.id.replace("-", "_")
+
+    @property
+    def data_store_id(self) -> str:
+        return self.data_store.rsplit("/", 1)[-1]
+
+
+def parse_registry(raw: str) -> list[Corpus]:
+    """The registry's corpora. Raises ValueError on anything malformed."""
+    doc = json.loads(raw)
+    if doc.get("version") != 1:
+        raise ValueError(f"corpus registry version {doc.get('version')!r} is not 1")
+    corpora: list[Corpus] = []
+    seen: dict[str, str] = {}
+    for entry in doc.get("corpora") or []:
+        corpus = Corpus(
+            id=entry["id"],
+            name=entry["name"],
+            description=entry["description"],
+            instructions=entry["instructions"],
+            aliases=tuple(a.lower() for a in entry.get("aliases") or [entry["id"]]),
+            context=tuple(entry.get("context") or []),
+            engine=entry["engine"],
+            data_store=entry["data_store"],
+        )
+        # stream_assist names the store under the engine's collection.
+        collection = corpus.engine.split("/engines/", 1)[0]
+        if corpus.data_store != f"{collection}/dataStores/{corpus.data_store_id}":
+            raise ValueError(f"corpus {corpus.id}: data store is not in its engine's collection")
+        for alias in corpus.aliases:
+            if seen.setdefault(alias, corpus.id) != corpus.id:
+                raise ValueError(f"alias {alias!r} names both {seen[alias]} and {corpus.id}")
+        corpora.append(corpus)
+    return corpora
+
+
+def _load() -> list[Corpus]:
+    try:
+        return parse_registry(REGISTRY_JSON)
+    except (ValueError, KeyError, TypeError) as err:
+        # A bad registry costs the corpora, never the engine.
+        logger.error("corpus registry unreadable, no corpora offered: %s", err)
+        return []
+
+
+CORPORA: list[Corpus] = _load()
+BY_ID: dict[str, Corpus] = {c.id: c for c in CORPORA}
+BY_TOOL: dict[str, Corpus] = {c.tool_name: c for c in CORPORA}
+BY_ALIAS: dict[str, Corpus] = {a: c for c in CORPORA for a in c.aliases}
+TOOL_NAMES: frozenset[str] = frozenset(BY_TOOL)
+
+
+def enabled() -> bool:
+    """Corpora are offered on the /ask engine with CORPUS_SOURCE on. Read off
+    the config module at call time, so tests can flip it."""
+    return bool(config.ASK_CONTRACT and config.CORPUS_SOURCE and CORPORA)
+
+
+# ── targeting ────────────────────────────────────────────────────────────────
+
+
+def slash_command(text: str) -> tuple[Corpus, str] | None:
+    """`/<alias> rest` at the very start of the message: that corpus and the
+    rest of the message. Anything else is not a command (None): an unknown
+    alias, a slash later in the text, or no slash at all."""
+    match = _SLASH.match(text or "")
+    if not match:
+        return None
+    corpus = BY_ALIAS.get(match.group(1).lower())
+    if corpus is None:
+        return None
+    return corpus, (match.group(2) or "").strip()
+
+
+def target_of(router_value: str | None, text: str) -> str | None:
+    """The corpus this turn names, as an id, or None. A slash command wins;
+    otherwise the router's value, kept only if it names a known corpus."""
+    command = slash_command(text)
+    if command is not None:
+        return command[0].id
+    if isinstance(router_value, str) and router_value in BY_ID:
+        return router_value
+    return None
+
+
+# ── the tools ────────────────────────────────────────────────────────────────
+
+_NOT_CONNECTED = {
+    "error": True,
+    "status": 401,
+    "code": "WORKSPACE_NOT_CONNECTED",
+    "message": "Connect Gemini Enterprise to search this corpus.",
+}
+
+
+def row_id(document_id: str, n: int) -> str:
+    return f"{document_id}#{n}"
+
+
+def document_of(row: str) -> str | None:
+    """The document id a passage row came from (`row_id` reversed)."""
+    head = row.split("#", 1)[0]
+    return head or None
+
+
+def _token(tool_context: Any) -> str | None:
+    state = getattr(tool_context, "state", None)
+    try:
+        token = state.get(workspace.TOKEN_STATE_KEY) if state is not None else None
+    except AttributeError:
+        return None
+    return token if isinstance(token, str) and token else None
+
+
+async def search(
+    corpus: Corpus, question: str, office: str | None, tool_context: Any
+) -> dict[str, Any]:
+    question = (question or "").strip()
+    if len(question) < 2:
+        return {"error": True, "status": 400, "message": "Say what to look for."}
+    token = _token(tool_context)
+    if token is None:
+        return dict(_NOT_CONNECTED)
+    query = question[:MAX_QUESTION]
+    if office and office.strip() and "office" in corpus.context:
+        query += f"\n\n(I work in the {office.strip()[:100]} office.)"
+    try:
+        result, _ = await workspace.stream_assist(
+            engine=corpus.engine,
+            data_store_ids=[corpus.data_store_id],
+            token=token,
+            query=query,
+            session=None,
+        )
+    except workspace.StreamAssistError as err:
+        logger.warning("corpus %s: status=%s reason=%s", corpus.id, err.status, err.reason)
+        error = workspace.source_error(err, None)
+        return {"error": True, "status": err.status, "code": error.code, "message": error.message}
+    except Exception:  # noqa: BLE001 — a corpus failure never fails the turn
+        logger.exception("corpus %s failed", corpus.id)
+        return {
+            "error": True,
+            "status": 0,
+            "code": "CORPUS_UNAVAILABLE",
+            "message": f"{corpus.name} could not be searched.",
+        }
+
+    passages: list[dict[str, Any]] = []
+    for passage in result.passages:
+        ref = passage.refs[0] if passage.refs else None
+        document = _UNSAFE_ID.sub("_", ref.id)[:200] if ref and ref.id else ""
+        if not document or not passage.text.strip():
+            continue
+        row: dict[str, Any] = {
+            "id": row_id(document, len(passages)),
+            "document_id": document,
+            "title": (ref.title or "") if ref else "",
+            "text": passage.text.strip()[:MAX_TEXT],
+        }
+        if ref and ref.uri:
+            row["link"] = ref.uri
+        passages.append(row)
+        if len(passages) >= MAX_PASSAGES:
+            break
+    # `_summary`: the evidence index and the grounding store skip `_` keys, so
+    # the executor reads Gemini Enterprise's answer but can never cite it or
+    # ground a number in it (agents/evidence_index.py).
+    return {"_summary": result.text[:MAX_ANSWER], "passages": passages}
+
+
+def _tool_doc(corpus: Corpus) -> str:
+    office = (
+        "\n        office: The person's office as UB's staff record names it, when known."
+        if "office" in corpus.context
+        else ""
+    )
+    return f"""Search {corpus.name}, as the person, through Gemini Enterprise.
+
+    {corpus.description}
+
+    Args:
+        question: The person's question, in their own words. Gemini Enterprise
+            plans its own search: do not reduce it to keywords.{office}
+
+    Returns:
+        {{"_summary": Gemini Enterprise's answer, "passages": [{{"id",
+        "document_id", "title", "text", "link"}}]}}. Write from the passages
+        and cite their rows; name each document by its title. On failure, an
+        error dict with a `code`.
+    """
+
+
+def _make_tool(corpus: Corpus) -> Callable[..., Any]:
+    if "office" in corpus.context:
+
+        async def tool(question: str, office: str | None = None, tool_context: Any = None) -> dict:
+            return await search(corpus, question, office, tool_context)
+
+    else:
+
+        async def tool(question: str, tool_context: Any = None) -> dict:  # type: ignore[misc]
+            return await search(corpus, question, None, tool_context)
+
+    tool.__name__ = tool.__qualname__ = corpus.tool_name
+    tool.__doc__ = _tool_doc(corpus)
+    return tool
+
+
+CORPUS_TOOLS: list[Callable[..., Any]] = [_make_tool(c) for c in CORPORA]
+
+
+# ── prompts ──────────────────────────────────────────────────────────────────
+
+
+def executor_guidance() -> str:
+    """The executor's section on corpora, appended when they are offered."""
+    lines = [
+        "",
+        "",
+        "## Corpora",
+        "",
+        "Each `search_<id>` tool asks one of the agency's document corpora through",
+        "Gemini Enterprise, as the person; it can read only what they can open in",
+        "Drive. UB's records stay the authority for accounts, campaigns and people.",
+        "",
+    ]
+    for c in CORPORA:
+        lines.append(f"- `{c.tool_name}` ({c.name}): {c.description}")
+        lines.append(f"  How to answer from it: {c.instructions}")
+    lines += [
+        "",
+        "Pass the person's question in their own words. Pass `office` where the",
+        "tool takes it and UB's staff record gives it. Write from the `passages`,",
+        "cite the passage rows you use and name each document by its title.",
+        "`_summary` is Gemini Enterprise's own answer: read it to understand, but",
+        "a point it makes that no passage supports is left out. When a turn names one corpus",
+        '(a slash command such as `/hr`, or "ask HR…"), only that corpus\'s tool',
+        "is offered: answer from it alone. Empty passages mean the corpus does not",
+        "cover it, or the person cannot open what does: say so plainly. If the tool",
+        "returns an error, say in one line that the corpus could not be searched,",
+        "with the reason it gave.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def router_note() -> str:
+    """The router's instruction for RouterDecision.corpus."""
+    lines = [
+        "",
+        "",
+        "- corpus: set ONLY when the person explicitly addresses one of these",
+        '  sources by name ("ask HR what…", "what does DNA say about…", "check',
+        '  Central Intelligence for…"). Leave it null when the question is merely',
+        "  about a topic a source covers, or mentions a source without addressing",
+        '  it ("should I ask HR for a raise?" is null). Values (id: what it is,',
+        "  and other names for it):",
+    ]
+    for c in CORPORA:
+        others = ", ".join(a for a in c.aliases if a != c.id)
+        lines.append(f"    {c.id}: {c.name}" + (f"; also {others}" if others else ""))
+    lines.append("  A turn with corpus set is never workspace_personal or smalltalk.")
+    return "\n".join(lines) + "\n"

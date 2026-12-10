@@ -55,6 +55,7 @@ import logging
 from typing import Any
 
 from .. import config
+from ..tools import corpus
 from .router import decision_from
 
 logger = logging.getLogger(__name__)
@@ -154,4 +155,60 @@ def tool_gate(callback_context: Any, llm_request: Any) -> None:
     if intent == GATED_INTENT:
         return None
     _hide(llm_request)
+    return None
+
+
+# ── the corpus gate ──────────────────────────────────────────────────────────
+
+
+def _keep_only(llm_request: Any, name: str) -> int:
+    """Leave `name` as the request's only tool, in both places it is carried
+    (see `_hide`). Returns how many declarations went."""
+    removed = 0
+    cfg = getattr(llm_request, "config", None)
+    tools = getattr(cfg, "tools", None) if cfg is not None else None
+    if tools:
+        kept = []
+        for tool in tools:
+            declarations = getattr(tool, "function_declarations", None)
+            if not declarations:
+                kept.append(tool)
+                continue
+            surviving = [d for d in declarations if getattr(d, "name", None) == name]
+            removed += len(declarations) - len(surviving)
+            if surviving:
+                tool.function_declarations = surviving
+                kept.append(tool)
+        cfg.tools = kept
+    tools_dict = getattr(llm_request, "tools_dict", None)
+    if tools_dict:
+        for key in [k for k in tools_dict if k != name]:
+            tools_dict.pop(key, None)
+    return removed
+
+
+def corpus_gate(callback_context: Any, llm_request: Any) -> None:
+    """ADK before_model_callback: on a turn that names a corpus (a slash
+    command, or the router's `corpus`, both settled by `decision_from`), offer
+    that corpus's tool and nothing else. Every other turn passes untouched.
+
+    Runs after `tool_gate` and before `round_limit` (agent.py:_before_model):
+    it only ever narrows the list, and the limiter stays the last writer.
+    Like `tool_gate`, it never raises: a gate that fails open offers the usual
+    tools, which is the turn without targeting.
+    """
+    if not corpus.enabled():
+        return None
+    try:
+        target = decision_from(callback_context, log=False).corpus
+    except Exception:  # noqa: BLE001
+        logger.warning("corpus_gate: no readable router decision — no targeting")
+        return None
+    chosen = corpus.BY_ID.get(target) if target else None
+    if chosen is None:
+        return None
+    try:
+        _keep_only(llm_request, chosen.tool_name)
+    except Exception:  # noqa: BLE001 — best-effort across ADK versions
+        logger.warning("corpus_gate: could not narrow the tools to %s", chosen.tool_name)
     return None

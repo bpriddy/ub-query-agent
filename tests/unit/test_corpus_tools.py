@@ -1,0 +1,253 @@
+"""
+The corpora (tools/corpus.py): one Gemini Enterprise app per corpus, searched
+as the person.
+
+Pinned here: the registry the engine ships with loads and names one tool per
+corpus; slash commands are matched strictly (start of message, known alias,
+case aside) and nothing else is; the router's value counts only for a known
+corpus and a slash command beats it; a tool calls streamAssist on its own
+engine and store with the turn's token, adds the office only where the corpus
+takes it, and turns grounded passages into colon-free evidence rows; no call
+without a token; failures come back as error dicts; and a cited passage
+becomes a `workspace` fact naming its document, while the summary is never citable.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from gub_agent.agents import workspace
+from gub_agent.agents.ask import SourceLog, build_response, source_of
+from gub_agent.agents.evidence_index import evidence_index, record_evidence, reset_evidence_index
+from gub_agent.schemas.answer import AnswerPayload
+from gub_agent.schemas.ask import Ref
+from gub_agent.tools import corpus
+
+from .test_format_gate import _valid_dict
+
+# ── the registry ─────────────────────────────────────────────────────────────
+
+
+def test_the_shipped_registry_names_one_tool_per_corpus():
+    assert {c.id for c in corpus.CORPORA} == {"anoma", "dna", "central-intelligence"}
+    assert corpus.TOOL_NAMES == {"search_anoma", "search_dna", "search_central_intelligence"}
+    assert [t.__name__ for t in corpus.CORPUS_TOOLS] == [c.tool_name for c in corpus.CORPORA]
+
+
+def test_each_tool_takes_the_question_and_office_only_where_the_corpus_does():
+    params = {t.__name__: list(inspect.signature(t).parameters) for t in corpus.CORPUS_TOOLS}
+    assert params["search_anoma"] == ["question", "office", "tool_context"]
+    assert params["search_dna"] == ["question", "tool_context"]
+
+
+def test_a_store_outside_its_engines_collection_is_refused():
+    base = "projects/1/locations/global/collections"
+    entry = {
+        "id": "x",
+        "name": "X",
+        "description": "d",
+        "instructions": "i",
+        "aliases": ["x"],
+        "context": [],
+        "engine": f"{base}/default_collection/engines/corpus-x",
+        "data_store": f"{base}/other/dataStores/corpus-x_google_drive",
+    }
+    with pytest.raises(ValueError, match="collection"):
+        corpus.parse_registry(json.dumps({"version": 1, "corpora": [entry]}))
+
+
+# ── slash commands: strict ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "rest"),
+    [
+        ("/hr what is the PTO policy", "anoma", "what is the PTO policy"),
+        ("  /HR what is the PTO policy", "anoma", "what is the PTO policy"),
+        ("/handbook", "anoma", ""),
+        ("/dna what do I do with an angry client?", "dna", "what do I do with an angry client?"),
+        ("/ci case studies for cars", "central-intelligence", "case studies for cars"),
+        ("/central-intelligence awards", "central-intelligence", "awards"),
+    ],
+)
+def test_a_slash_command_names_its_corpus(text, target, rest):
+    match = corpus.slash_command(text)
+    assert match is not None
+    assert (match[0].id, match[1]) == (target, rest)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hey Ava, ask HR what the PTO policy is",  # plain words: the router's job
+        "what does /hr say about PTO",  # not at the start
+        "/hrx what is PTO",  # unknown alias
+        "/legal can I sign this",  # unknown alias
+        "/ hr spaced out",  # not a command
+        "",
+    ],
+)
+def test_anything_else_is_not_a_command(text):
+    assert corpus.slash_command(text) is None
+
+
+def test_a_slash_command_beats_the_router_and_an_unknown_router_value_is_dropped():
+    assert corpus.target_of("dna", "/hr PTO?") == "anoma"
+    assert corpus.target_of("dna", "ask DNA about clients") == "dna"
+    assert corpus.target_of("legal", "ask legal about it") is None
+    assert corpus.target_of(None, "what is the PTO policy") is None
+
+
+# ── the tool call ────────────────────────────────────────────────────────────
+
+
+def _ctx(token: str | None = "g-token"):
+    return SimpleNamespace(state={} if token is None else {workspace.TOKEN_STATE_KEY: token})
+
+
+def _tool(name: str):
+    return next(t for t in corpus.CORPUS_TOOLS if t.__name__ == name)
+
+
+RESULT = workspace.WorkspaceResult(
+    text="The LA office gets 15 days.",
+    passages=[
+        workspace.Passage(
+            text="Employees in LA accrue 15 days of PTO.",
+            refs=[
+                Ref(type="doc", id="doc:A1/b", title="LA PTO policy", uri="https://drive/a"),
+                Ref(type="doc", id="other", title="Other"),
+            ],
+        ),
+        workspace.Passage(text="   ", refs=[Ref(type="doc", id="d2")]),
+        workspace.Passage(text="No ref here.", refs=[]),
+    ],
+)
+
+
+def _run(monkeypatch, tool_name, *args, result=RESULT, raises=None, ctx=None, **kwargs):
+    calls = []
+
+    async def fake_stream_assist(**kw):
+        calls.append(kw)
+        if raises is not None:
+            raise raises
+        return result, False
+
+    monkeypatch.setattr(workspace, "stream_assist", fake_stream_assist)
+    out = asyncio.run(_tool(tool_name)(*args, tool_context=ctx or _ctx(), **kwargs))
+    return out, calls
+
+
+def test_a_search_calls_its_own_engine_and_store_as_the_person(monkeypatch):
+    out, [call] = _run(monkeypatch, "search_anoma", "How much PTO do I get?", office="LA")
+    anoma = corpus.BY_ID["anoma"]
+    assert call["engine"] == anoma.engine
+    assert call["data_store_ids"] == [anoma.data_store_id]
+    assert call["token"] == "g-token"
+    assert call["session"] is None
+    assert call["query"] == "How much PTO do I get?\n\n(I work in the LA office.)"
+    assert out == {
+        "_summary": "The LA office gets 15 days.",
+        "passages": [
+            {
+                "id": "doc_A1_b#0",
+                "document_id": "doc_A1_b",
+                "title": "LA PTO policy",
+                "text": "Employees in LA accrue 15 days of PTO.",
+                "link": "https://drive/a",
+            }
+        ],
+    }
+
+
+def test_no_token_no_call(monkeypatch):
+    out, calls = _run(monkeypatch, "search_dna", "angry clients", ctx=_ctx(None))
+    assert calls == []
+    assert out["code"] == "WORKSPACE_NOT_CONNECTED"
+
+
+def test_a_failed_call_is_an_error_dict(monkeypatch):
+    err = workspace.StreamAssistError(400, "FAILED_PRECONDITION", "quota")
+    out, _ = _run(monkeypatch, "search_dna", "angry clients", raises=err)
+    assert out["error"] is True and out["status"] == 400 and out["code"]
+
+
+def test_any_other_failure_is_an_error_dict_not_a_crash(monkeypatch):
+    out, _ = _run(monkeypatch, "search_dna", "angry clients", raises=RuntimeError("boom"))
+    assert out["code"] == "CORPUS_UNAVAILABLE"
+
+
+# ── facts ────────────────────────────────────────────────────────────────────
+
+ROW = {
+    "id": "doc_A1_b#0",
+    "document_id": "doc_A1_b",
+    "title": "LA PTO policy",
+    "text": "Employees in LA accrue 15 days of PTO.",
+    "link": "https://drive/a",
+}
+
+
+def _payload(evidence_id: str) -> AnswerPayload:
+    base = _valid_dict()
+    [fact] = base["facts"]
+    fact.update(evidence_id=evidence_id, entity_id=None, field="text", value=ROW["text"])
+    base["citations"] = [evidence_id]
+    return AnswerPayload.model_validate(base)
+
+
+def _index(invocation_id: str) -> dict:
+    ctx = SimpleNamespace(invocation_id=invocation_id)
+    reset_evidence_index(ctx)
+    record_evidence(
+        SimpleNamespace(name="search_anoma"), {}, ctx, {"_summary": "summary", "passages": [ROW]}
+    )
+    return evidence_index(invocation_id)
+
+
+def test_a_cited_passage_is_a_workspace_fact_naming_its_document():
+    assert source_of("search_anoma") == "workspace"
+    log = SourceLog()
+    log.called("search_anoma")
+    log.answered("search_anoma", {"passages": [ROW]})
+    response = build_response(
+        _payload("search_anoma:doc_A1_b#0:text"), _index("inv-corpus"), log, None
+    )
+    [fact] = response.facts
+    assert fact.source == "workspace"
+    assert fact.ref is not None
+    assert fact.ref.model_dump() == {
+        "type": "document",
+        "id": "doc_A1_b",
+        "title": "LA PTO policy",
+        "uri": "https://drive/a",
+    }
+    assert response.sources["workspace"].status == "ok"
+
+
+def test_the_summary_is_never_citable_evidence():
+    # Gemini Enterprise's own answer is `_summary`: the model reads it, but the
+    # index skips `_` keys, so no fact can cite it (and an answer citing it
+    # could never validate).
+    index = _index("inv-corpus-2")
+    assert not [key for key in index if "summary" in key]
+    assert "search_anoma:doc_A1_b#0" in index
+
+
+# ── prompts ──────────────────────────────────────────────────────────────────
+
+
+def test_the_prompts_are_generated_from_the_registry():
+    guidance = corpus.executor_guidance()
+    note = corpus.router_note()
+    for c in corpus.CORPORA:
+        assert f"`{c.tool_name}`" in guidance
+        assert c.id in note
+    assert "also hr, handbook" in note
+    assert "{" not in guidance + note  # ADK state injection must find nothing

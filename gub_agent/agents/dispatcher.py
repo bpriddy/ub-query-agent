@@ -88,7 +88,14 @@ def choose(decision: RouterDecision) -> str:
     intents win over the confidence floor (a greeting the router is only 60%
     sure is a greeting still needs no data), and the floor wins over the fast
     path (a lookup for the wrong intent is a confidently wrong answer, which
-    is worse than a question)."""
+    is worse than a question).
+
+    A turn that names a corpus (`decision.corpus`, settled in code by
+    `decision_from`) wins over all of them: the person asked that corpus, which
+    only the executor can search (tools/corpus.py), and the tool gate then
+    offers it that corpus alone."""
+    if decision.corpus:
+        return DEEP
     if decision.intent == "workspace_personal":
         return ABSTAIN
     if decision.intent == "smalltalk":

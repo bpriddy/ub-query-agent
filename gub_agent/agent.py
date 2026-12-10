@@ -85,7 +85,7 @@ from .agents.format_gate import format_gate
 from .agents.round_limiter import reset_rounds, round_limit, synthesis_round_thinking
 from .agents.router import router_agent
 from .agents.speculation import SPECULATIVE_DEEP, SpeculativeDispatch
-from .agents.tool_gate import tool_gate
+from .agents.tool_gate import corpus_gate, tool_gate
 from .config import (
     AGENT_NAME,
     ASK_CONTRACT,
@@ -110,12 +110,15 @@ from .sandbox import (
     sandbox_instruction,
 )
 from .tenant import tenant_instruction
-from .tools import ALL_TOOLS
+from .tools import ALL_TOOLS, corpus
 from .tools.handbook import HANDBOOK_TOOLS
 from .tools.resourcing import RESOURCING_TOOLS
 
 # The HR handbook is a source only on an /ask engine that turns it on (config.KNOWLEDGE_SOURCE).
 KNOWLEDGE_ON = ASK_CONTRACT and KNOWLEDGE_SOURCE
+
+# The corpora (tools/corpus.py) likewise: the /ask engine with CORPUS_SOURCE on.
+CORPUS_ON = corpus.enabled()
 
 
 def _before_agent(callback_context):
@@ -187,6 +190,7 @@ def _before_model(callback_context, llm_request):
     strip_prior_turn_tool_parts(callback_context, llm_request)
     strip_source_metadata(callback_context, llm_request)
     tool_gate(callback_context, llm_request)
+    corpus_gate(callback_context, llm_request)
     round_limit(callback_context, llm_request)
     return synthesis_round_thinking(callback_context, llm_request)
 
@@ -211,6 +215,7 @@ executor_agent = Agent(
                 EXECUTOR_INSTRUCTION
                 + (RESOURCING_GUIDANCE if ASK_CONTRACT else "")
                 + (HANDBOOK_GUIDANCE if KNOWLEDGE_ON else "")
+                + (corpus.executor_guidance() if CORPUS_ON else "")
             ),
             role="executor",
         ),
@@ -232,7 +237,8 @@ executor_agent = Agent(
     # The HR handbook is offered only where KNOWLEDGE_SOURCE is on too.
     tools=ALL_TOOLS
     + (RESOURCING_TOOLS if ASK_CONTRACT else [])
-    + (HANDBOOK_TOOLS if KNOWLEDGE_ON else []),
+    + (HANDBOOK_TOOLS if KNOWLEDGE_ON else [])
+    + (corpus.CORPUS_TOOLS if CORPUS_ON else []),
     # Reset the per-pass round + tool budgets at the start of each executor pass
     # (so critic-requested retries aren't born over budget). See _before_agent.
     before_agent_callback=_before_agent,

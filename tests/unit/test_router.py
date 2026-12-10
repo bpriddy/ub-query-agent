@@ -515,6 +515,7 @@ def test_the_router_never_sees_or_stores_the_type():
         "slots",
         "missing_slots",
         "language",
+        "corpus",  # the model's: the corpus a turn addresses (tools/corpus.py)
     }
     typed = RouterDecision.model_validate(_decision_dict(entity_id=PIECE_ID, entity_type="piece"))
     assert typed.entity_type == "piece"
