@@ -234,7 +234,10 @@ async def search(
         passages.append(row)
         if len(passages) >= MAX_PASSAGES:
             break
-    return {"answer": result.text[:MAX_ANSWER], "passages": passages}
+    # `_summary`: the evidence index and the grounding store skip `_` keys, so
+    # the executor reads Gemini Enterprise's answer but can never cite it or
+    # ground a number in it (agents/evidence_index.py).
+    return {"_summary": result.text[:MAX_ANSWER], "passages": passages}
 
 
 def _tool_doc(corpus: Corpus) -> str:
@@ -252,7 +255,7 @@ def _tool_doc(corpus: Corpus) -> str:
             plans its own search: do not reduce it to keywords.{office}
 
     Returns:
-        {{"answer": Gemini Enterprise's answer, "passages": [{{"id",
+        {{"_summary": Gemini Enterprise's answer, "passages": [{{"id",
         "document_id", "title", "text", "link"}}]}}. Write from the passages
         and cite their rows; name each document by its title. On failure, an
         error dict with a `code`.
@@ -300,9 +303,9 @@ def executor_guidance() -> str:
         "",
         "Pass the person's question in their own words. Pass `office` where the",
         "tool takes it and UB's staff record gives it. Write from the `passages`,",
-        "cite the passage rows you use and name each document by its title. Never",
-        "cite `answer` itself: it is Gemini Enterprise's summary, and a point it",
-        "makes that no passage supports is left out. When a turn names one corpus",
+        "cite the passage rows you use and name each document by its title.",
+        "`_summary` is Gemini Enterprise's own answer: read it to understand, but",
+        "a point it makes that no passage supports is left out. When a turn names one corpus",
         '(a slash command such as `/hr`, or "ask HR…"), only that corpus\'s tool',
         "is offered: answer from it alone. Empty passages mean the corpus does not",
         "cover it, or the person cannot open what does: say so plainly. If the tool",

@@ -38,7 +38,7 @@ print(json.dumps({
 
 FLAGS = ("ASK_CONTRACT", "KNOWLEDGE_SOURCE", "CORPUS_SOURCE")
 RESOURCING = ["resourcing_catalog", "resourcing_allocations", "resourcing_capacity"]
-CORPORA = ["search_anoma", "search_dna", "search_central_intelligence"]
+CORPORA = ["search_anoma", "search_central_intelligence", "search_dna"]  # registry order
 
 
 def _probe(ask: str | None, corpora: str | None) -> dict:

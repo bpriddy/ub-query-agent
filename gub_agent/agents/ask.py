@@ -310,9 +310,9 @@ def build_response(
         source = source_of(tool)
         if tool in corpus.TOOL_NAMES:
             ref = _passage_ref(fact.evidence_id, index, corpus.document_of)
-            if ref is None or fact.evidence_id.split(":")[1:2] == ["answer"]:
-                # Not a passage row (the summary, or a malformed id): no
-                # document to name, so it is not offered as a corpus fact.
+            if ref is None:
+                # Not a passage row (a malformed id): no document to name, so
+                # it is not offered as a corpus fact.
                 continue
             facts.append(AskFact(**fact.model_dump(), source=source, ref=ref))
             continue

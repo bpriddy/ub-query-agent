@@ -9,7 +9,7 @@ corpus and a slash command beats it; a tool calls streamAssist on its own
 engine and store with the turn's token, adds the office only where the corpus
 takes it, and turns grounded passages into colon-free evidence rows; no call
 without a token; failures come back as error dicts; and a cited passage
-becomes a `workspace` fact naming its document, while the summary never does.
+becomes a `workspace` fact naming its document, while the summary is never citable.
 """
 
 from __future__ import annotations
@@ -153,7 +153,7 @@ def test_a_search_calls_its_own_engine_and_store_as_the_person(monkeypatch):
     assert call["session"] is None
     assert call["query"] == "How much PTO do I get?\n\n(I work in the LA office.)"
     assert out == {
-        "answer": "The LA office gets 15 days.",
+        "_summary": "The LA office gets 15 days.",
         "passages": [
             {
                 "id": "doc_A1_b#0",
@@ -206,7 +206,7 @@ def _index(invocation_id: str) -> dict:
     ctx = SimpleNamespace(invocation_id=invocation_id)
     reset_evidence_index(ctx)
     record_evidence(
-        SimpleNamespace(name="search_anoma"), {}, ctx, {"answer": "summary", "passages": [ROW]}
+        SimpleNamespace(name="search_anoma"), {}, ctx, {"_summary": "summary", "passages": [ROW]}
     )
     return evidence_index(invocation_id)
 
@@ -231,11 +231,13 @@ def test_a_cited_passage_is_a_workspace_fact_naming_its_document():
     assert response.sources["workspace"].status == "ok"
 
 
-def test_the_summary_is_never_a_fact():
-    response = build_response(
-        _payload("search_anoma:answer"), _index("inv-corpus-2"), SourceLog(), None
-    )
-    assert response.facts == []
+def test_the_summary_is_never_citable_evidence():
+    # Gemini Enterprise's own answer is `_summary`: the model reads it, but the
+    # index skips `_` keys, so no fact can cite it (and an answer citing it
+    # could never validate).
+    index = _index("inv-corpus-2")
+    assert not [key for key in index if "summary" in key]
+    assert "search_anoma:doc_A1_b#0" in index
 
 
 # ── prompts ──────────────────────────────────────────────────────────────────
