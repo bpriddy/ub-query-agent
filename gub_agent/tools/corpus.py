@@ -32,6 +32,7 @@ Gemini Enterprise over Workspace, and UB reads an unknown source as `ub`.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -288,7 +289,11 @@ def _token(tool_context: Any) -> str | None:
 
 
 async def search(
-    corpus: Corpus, question: str, office: str | None, tool_context: Any
+    corpus: Corpus,
+    question: str,
+    office: str | None,
+    tool_context: Any,
+    alternatives: list[str] | None = None,
 ) -> dict[str, Any]:
     question = (question or "").strip()
     if len(question) < 2:
@@ -296,6 +301,8 @@ async def search(
     token = _token(tool_context)
     if token is None:
         return dict(_NOT_CONNECTED)
+    if config.CORPUS_MODE == "search":
+        return await search_ranked(corpus, question, office, alternatives, token)
     query = question[:MAX_QUESTION]
     if office and office.strip() and "office" in corpus.context:
         query += f"\n\n(I work in the {office.strip()[:100]} office.)"
@@ -398,12 +405,201 @@ async def search(
     return {"_summary": result.text[:MAX_ANSWER], "passages": passages}
 
 
-def _tool_doc(corpus: Corpus) -> str:
+# ── search mode: the app's ranked search (config.CORPUS_MODE == "search") ────
+#
+# Federated Drive search matches words, not meaning. So, as the HR handbook
+# relay does (UB src/modules/relay/handbook), the model sends the question and
+# up to MAX_ALTERNATIVES other wordings; each is searched with the office and
+# without; the results are merged, and documents whose titles hold the words
+# come first. On anoma's 30 HR questions this took "the expected document in
+# the top 3" from 8 of 29 (the question alone) to 21 of 29 with wordings made
+# by rules (gemini-drives#2); the relay's is 26 of 30. No `_summary`: search
+# writes no answer, and the passages are Google's snippets (about 30 words).
+
+#: Other wordings the model may send.
+MAX_ALTERNATIVES = 3
+#: Results asked of each search, and passages handed to the executor.
+SEARCH_PAGE = 10
+SEARCH_KEEP = 8
+
+_WORD = re.compile(r"[a-z0-9]+")
+_STOP = frozenset(
+    """what is are our the a an do does i how there for to in of my me can when where we get
+    someone any with about which who should much many be it if on at from by this that have
+    has will need you your am was were they them their its or and as so up out""".split()
+)
+#: How document titles name an office, beyond the office's own words.
+_OFFICE_ALIASES: dict[str, tuple[str, ...]] = {
+    "nyc": ("ny",),
+    "new york": ("nyc", "ny"),
+    "los angeles": ("la",),
+    "toronto": ("tor",),
+    "london": ("lon",),
+    "berlin": ("ber",),
+}
+
+
+def _words(text: str) -> list[str]:
+    return _WORD.findall((text or "").lower().replace("'", "").replace("’", ""))
+
+
+def keywords(text: str) -> list[str]:
+    """A wording's words that carry its subject."""
+    return [w for w in _words(text) if w not in _STOP]
+
+
+def _same(a: str, b: str) -> bool:
+    """One word matches another by its first five letters (so "holiday"
+    matches "holidays"), short words exactly."""
+    n = min(len(a), len(b), 5)
+    return a == b if n < 4 else a[:n] == b[:n]
+
+
+def office_words(office: str | None) -> tuple[str, ...]:
+    if not office or not office.strip():
+        return ()
+    key = office.strip().lower()
+    return tuple(dict.fromkeys([*_words(key), *_OFFICE_ALIASES.get(key, ())]))
+
+
+def title_score(title: str, words: list[str], office: tuple[str, ...]) -> int:
+    """How many of the wordings' words the title holds, plus one when it
+    names the person's office."""
+    in_title = _words(title)
+    score = sum(1 for w in dict.fromkeys(words) if any(_same(w, t) for t in in_title))
+    return score + (1 if office and any(o in in_title for o in office) else 0)
+
+
+def queries_for(question: str, alternatives: list[str] | None, office: str | None) -> list[str]:
+    """Each wording with the office word and without, the question first."""
+    wordings = [question[:MAX_QUESTION]]
+    wordings += [
+        a.strip()[:300] for a in alternatives or [] if isinstance(a, str) and len(a.strip()) >= 2
+    ]
+    wordings = list(dict.fromkeys(wordings))[: 1 + MAX_ALTERNATIVES]
+    place = office.strip()[:100] if office and office.strip() else ""
+    out: list[str] = []
+    for wording in wordings:
+        if place:
+            out.append(f"{wording} {place}")
+        out.append(wording)
+    return list(dict.fromkeys(out))
+
+
+def merge(
+    results: list[list[workspace.SearchHit]], words: list[str], office: tuple[str, ...]
+) -> list[workspace.SearchHit]:
+    """One list: each document once, at its best rank in any search; then
+    title matches first, best rank next."""
+    best: dict[str, tuple[int, workspace.SearchHit]] = {}
+    for hits in results:
+        for rank, hit in enumerate(hits):
+            if hit.document not in best or rank < best[hit.document][0]:
+                best[hit.document] = (rank, hit)
+    ordered = sorted(best.values(), key=lambda p: (-title_score(p[1].title, words, office), p[0]))
+    return [hit for _, hit in ordered]
+
+
+async def search_ranked(
+    corpus: Corpus,
+    question: str,
+    office: str | None,
+    alternatives: list[str] | None,
+    token: str,
+) -> dict[str, Any]:
+    office = office if "office" in corpus.context else None
+    queries = queries_for(question, alternatives, office)
+    calls = [
+        workspace.search(engine=corpus.engine, token=token, query=q, page_size=SEARCH_PAGE)
+        for q in queries
+    ]
+    answers = await asyncio.gather(*calls, return_exceptions=True)
+    results = [a for a in answers if isinstance(a, list)]
+    failures = [a for a in answers if isinstance(a, BaseException)]
+    for failure in failures:
+        if isinstance(failure, workspace.StreamAssistError):
+            logger.warning(
+                "corpus %s: search status=%s reason=%s", corpus.id, failure.status, failure.reason
+            )
+        else:
+            logger.error("corpus %s: search failed: %r", corpus.id, failure)
+    if not results:
+        first = failures[0] if failures else None
+        if isinstance(first, workspace.StreamAssistError):
+            error = workspace.source_error(first, None)
+            return {
+                "error": True,
+                "status": first.status,
+                "code": error.code,
+                "message": error.message,
+            }
+        return {
+            "error": True,
+            "status": 0,
+            "code": "CORPUS_UNAVAILABLE",
+            "message": f"{corpus.name} could not be searched.",
+        }
+
+    words = [
+        w for q in [question, *(alternatives or [])] if isinstance(q, str) for w in keywords(q)
+    ]
+    passages: list[dict[str, Any]] = []
+    outside: list[str | None] = []
+    for hit in merge(results, words, office_words(office)):
+        if not in_corpus(corpus, hit.document):
+            outside.append(hit.document)
+            continue
+        document = _UNSAFE_ID.sub("_", hit.document.rsplit("/", 1)[-1])[:200]
+        row: dict[str, Any] = {
+            "id": row_id(document, len(passages)),
+            "document_id": document,
+            "title": passage_title(corpus, hit.title),
+            "text": (hit.snippet or hit.title)[:MAX_TEXT],
+        }
+        if hit.link:
+            row["link"] = hit.link
+        passages.append(row)
+        if len(passages) >= SEARCH_KEEP:
+            break
+    if outside:
+        _log_dropped(corpus, len(outside), len(passages), outside)
+    if not passages:
+        return {
+            "passages": [],
+            "found": 0,
+            "message": (
+                f"{corpus.name} has nothing on this, or nothing the person can open. "
+                f"Do not search it again this turn: say so plainly."
+            ),
+        }
+    return {"passages": passages}
+
+
+def _tool_doc(corpus: Corpus, mode: str = "assist") -> str:
     office = (
         "\n        office: The person's office as UB's staff record names it, when known."
         if "office" in corpus.context
         else ""
     )
+    if mode == "search":
+        return f"""Search {corpus.name}, as the person, through Gemini Enterprise.
+
+    {corpus.description}
+
+    The search matches words, not meaning: use the words a document would use.
+
+    Args:
+        question: What to look for, in a few plain words: the subject
+            ("holiday calendar", "parental leave"). One subject per call.{office}
+        alternatives: Up to {MAX_ALTERNATIVES} other wordings of the same subject
+            ("annual leave", "PTO"), so a document using other words matches.
+
+    Returns:
+        {{"passages": [{{"id", "document_id", "title", "text", "link"}}]}}, best
+        first; each text is a short snippet of the document. Write from the
+        passages and cite their rows; name each document by its title. On
+        failure, an error dict with a `code`.
+    """
     return f"""Search {corpus.name}, as the person, through Gemini Enterprise.
 
     {corpus.description}
@@ -420,10 +616,27 @@ def _tool_doc(corpus: Corpus) -> str:
     """
 
 
-def _make_tool(corpus: Corpus) -> Callable[..., Any]:
-    if "office" in corpus.context:
+def _make_tool(corpus: Corpus, mode: str = "assist") -> Callable[..., Any]:
+    if mode == "search" and "office" in corpus.context:
 
-        async def tool(question: str, office: str | None = None, tool_context: Any = None) -> dict:
+        async def tool(
+            question: str,
+            office: str | None = None,
+            alternatives: list[str] | None = None,
+            tool_context: Any = None,
+        ) -> dict:
+            return await search(corpus, question, office, tool_context, alternatives)
+
+    elif mode == "search":
+
+        async def tool(  # type: ignore[misc]
+            question: str, alternatives: list[str] | None = None, tool_context: Any = None
+        ) -> dict:
+            return await search(corpus, question, None, tool_context, alternatives)
+
+    elif "office" in corpus.context:
+
+        async def tool(question: str, office: str | None = None, tool_context: Any = None) -> dict:  # type: ignore[misc]
             return await search(corpus, question, office, tool_context)
 
     else:
@@ -432,11 +645,11 @@ def _make_tool(corpus: Corpus) -> Callable[..., Any]:
             return await search(corpus, question, None, tool_context)
 
     tool.__name__ = tool.__qualname__ = corpus.tool_name
-    tool.__doc__ = _tool_doc(corpus)
+    tool.__doc__ = _tool_doc(corpus, mode)
     return tool
 
 
-CORPUS_TOOLS: list[Callable[..., Any]] = [_make_tool(c) for c in CORPORA]
+CORPUS_TOOLS: list[Callable[..., Any]] = [_make_tool(c, config.CORPUS_MODE) for c in CORPORA]
 
 
 # ── prompts ──────────────────────────────────────────────────────────────────
@@ -457,16 +670,39 @@ def executor_guidance() -> str:
     for c in CORPORA:
         lines.append(f"- `{c.tool_name}` ({c.name}): {c.description}")
         lines.append(f"  How to answer from it: {c.instructions}")
+    if config.CORPUS_MODE == "search":
+        lines += [
+            "",
+            "The search matches words, not meaning: pass the subject in a few plain",
+            "words a document would use, and up to three other wordings in",
+            "`alternatives`. Pass `office` where the tool takes it and UB's staff",
+            "record gives it. Write from the `passages` (short snippets), cite the",
+            "passage rows you use and name each document by its title.",
+        ]
+    else:
+        lines += [
+            "",
+            "Pass the person's question in their own words. Pass `office` where the",
+            "tool takes it and UB's staff record gives it. Write from the `passages`,",
+            "cite the passage rows you use and name each document by its title.",
+            "`_summary` is Gemini Enterprise's own answer: read it to understand, but",
+            "a point it makes that no passage supports is left out.",
+        ]
     lines += [
-        "",
-        "Pass the person's question in their own words. Pass `office` where the",
-        "tool takes it and UB's staff record gives it. Write from the `passages`,",
-        "cite the passage rows you use and name each document by its title.",
-        "`_summary` is Gemini Enterprise's own answer: read it to understand, but",
-        "a point it makes that no passage supports is left out. When a turn names one corpus",
+        "When a turn names one corpus",
         '(a slash command such as `/hr`, or "ask HR…"), only that corpus\'s tool',
-        "is offered: answer from it alone. Search each corpus once per turn: it",
-        "plans its own search, so a second try in other words finds nothing new.",
+        "is offered: answer from it alone.",
+        *(
+            [
+                "Search each corpus once per turn, every wording in that one call:",
+                "a second call adds nothing the alternatives would not.",
+            ]
+            if config.CORPUS_MODE == "search"
+            else [
+                "Search each corpus once per turn: it plans its own search, so a",
+                "second try in other words finds nothing new.",
+            ]
+        ),
         "`found: 0` means the corpus does not cover it, or the person cannot open",
         "what does: say so plainly, and never fill the gap from general knowledge.",
         "With `skipped: true` it was not searched: say the corpus did not answer it.",

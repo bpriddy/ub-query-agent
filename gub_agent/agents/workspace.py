@@ -27,6 +27,7 @@ marking up prose, which is #91's.
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import re
@@ -112,6 +113,109 @@ def data_store_specs(engine: str, data_store_ids: list[str]) -> list[dict[str, s
     your connector"."""
     collection = engine.split("/engines/", 1)[0]
     return [{"dataStore": f"{collection}/dataStores/{ds}"} for ds in data_store_ids]
+
+
+#: One ranked search. Search answers in about 2 seconds (gemini-drives#2).
+SEARCH_TIMEOUT_S = 20.0
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    """One result of the app's ranked search."""
+
+    #: The resource name, `…/dataStores/<store>/branches/<n>/documents/<id>`;
+    #: the last segment is the Drive file id.
+    document: str
+    title: str
+    link: str
+    #: Google's snippet as plain text (about 30 words), "" when it gave none.
+    snippet: str
+
+
+def search_url(engine: str) -> str:
+    """The engine's default search serving config, on the engine's host."""
+    return assist_url(engine).replace(
+        "/assistants/default_assistant:streamAssist", "/servingConfigs/default_search:search"
+    )
+
+
+def _plain(snippet: str) -> str:
+    """A snippet as text: Google marks matches with <b> and escapes entities."""
+    return " ".join(html.unescape(_TAG.sub("", snippet)).split())
+
+
+def parse_search(data: Any) -> list[SearchHit]:
+    """The results of a search response, in Google's order. A result with no
+    resource name is skipped: without one it cannot be shown to be in a
+    corpus (tools/corpus.py:in_corpus)."""
+    hits: list[SearchHit] = []
+    results = data.get("results") if isinstance(data, dict) else None
+    for result in results if isinstance(results, list) else []:
+        doc = result.get("document") if isinstance(result, dict) else None
+        if not isinstance(doc, dict) or not isinstance(doc.get("name"), str) or not doc["name"]:
+            continue
+        fields = doc.get("derivedStructData")
+        fields = fields if isinstance(fields, dict) else {}
+        snippets = [
+            _plain(s["snippet"])
+            for s in fields.get("snippets") or []
+            if isinstance(s, dict)
+            and isinstance(s.get("snippet"), str)
+            and s.get("snippet_status", "SUCCESS") == "SUCCESS"
+        ]
+        title = fields.get("title")
+        link = fields.get("link")
+        hits.append(
+            SearchHit(
+                document=doc["name"],
+                title=title if isinstance(title, str) else "",
+                link=link if isinstance(link, str) else "",
+                snippet=" … ".join(x for x in snippets if x),
+            )
+        )
+    return hits
+
+
+async def search(
+    *,
+    engine: str,
+    token: str,
+    query: str,
+    page_size: int = 10,
+    client: httpx.AsyncClient | None = None,
+) -> list[SearchHit]:
+    """One ranked search on the engine, as the person, with snippets. No
+    assistant and no Drive actions, so no per-person consent in Gemini
+    Enterprise. Raises StreamAssistError, whose status and reason read the
+    same way (`source_error`)."""
+    owned = client is None
+    client = client or httpx.AsyncClient()
+    body = {
+        "query": query,
+        "pageSize": page_size,
+        "contentSearchSpec": {"snippetSpec": {"returnSnippet": True}},
+    }
+    try:
+        resp = await client.post(
+            search_url(engine),
+            headers={"Authorization": f"Bearer {token}"},
+            json=body,
+            timeout=httpx.Timeout(SEARCH_TIMEOUT_S),
+        )
+    except httpx.TimeoutException as err:
+        raise StreamAssistError(408, "TIMEOUT", f"no answer in {SEARCH_TIMEOUT_S:.0f}s") from err
+    finally:
+        if owned:
+            await client.aclose()
+    if resp.status_code >= 400:
+        raw = resp.text
+        raise StreamAssistError(resp.status_code, error_reason(raw), raw[:500])
+    try:
+        return parse_search(resp.json())
+    except ValueError as err:
+        raise StreamAssistError(502, "NOT_JSON", resp.text[:500]) from err
 
 
 async def stream_assist(
