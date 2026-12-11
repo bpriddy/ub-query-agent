@@ -165,6 +165,12 @@ async def test_a_call_returns_text_session_and_grounded_passages():
     assert result.session == f"{ENGINE}/sessions/s1"
     assert result.text == "Launch is Dec 2 {per the timeline}. Ada confirmed it [by mail]."
     assert [p.text for p in result.passages] == ["Launch is Dec 2", "Ada confirmed it"]
+    # Each ref's raw document name rides along (a corpus's scope check reads
+    # it); the facts below, the wire, are unchanged by it.
+    assert [p.documents for p in result.passages] == [
+        (f"{DRIVE}/branches/0/documents/doc1",),
+        (f"{MAIL}/branches/0/documents/m9",),
+    ]
 
     facts = workspace.facts_of(result)
     assert [(f.evidence_id, f.source, f.ref.type, f.ref.id, f.ref.title) for f in facts] == [

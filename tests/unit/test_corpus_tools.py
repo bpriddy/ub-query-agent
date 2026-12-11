@@ -116,6 +116,11 @@ def _tool(name: str):
     return next(t for t in corpus.CORPUS_TOOLS if t.__name__ == name)
 
 
+def _doc(corpus_id: str, doc: str) -> str:
+    """A document's raw resource name in a corpus's own store."""
+    return f"{corpus.BY_ID[corpus_id].data_store}/branches/0/documents/{doc}"
+
+
 RESULT = workspace.WorkspaceResult(
     text="The LA office gets 15 days.",
     passages=[
@@ -125,6 +130,7 @@ RESULT = workspace.WorkspaceResult(
                 Ref(type="doc", id="doc:A1/b", title="LA PTO policy", uri="https://drive/a"),
                 Ref(type="doc", id="other", title="Other"),
             ],
+            documents=(_doc("anoma", "doc-A1-b"), _doc("anoma", "other")),
         ),
         workspace.Passage(text="   ", refs=[Ref(type="doc", id="d2")]),
         workspace.Passage(text="No ref here.", refs=[]),
@@ -380,3 +386,130 @@ def test_a_skipped_question_is_not_nothing_found(monkeypatch):
 
 def test_the_executor_is_told_what_skipped_means():
     assert "`skipped: true`" in corpus.executor_guidance()
+
+
+# ── scope: only the corpus's own store (gemini-drives docs/PLAN.md P1.3) ─────
+
+ANOMA = corpus.BY_ID["anoma"]
+
+
+@pytest.mark.parametrize(
+    ("name", "inside"),
+    [
+        (_doc("anoma", "1AbC"), True),
+        # Only the store segment is compared: a reply may spell the project or
+        # the collection differently.
+        (
+            "projects/os-test-491819/locations/global/collections/corpus-anoma"
+            "/dataStores/corpus-anoma_google_drive/branches/0/documents/1AbC",
+            True,
+        ),
+        (_doc("dna", "1AbC"), False),  # another corpus's store
+        (_doc("anoma", "1AbC").replace("_google_drive/", "_google_drive2/"), False),
+        (
+            "projects/p/locations/global/collections/default_collection"
+            "/dataStores/gdrive_1_google_drive/branches/0/documents/corpus-anoma_google_drive",
+            False,  # the store id as a document id is not the store
+        ),
+        ("projects/p/locations/global/collections/c/dataStores/corpus-anoma_google_drive", False),
+        ("https://docs.google.com/document/d/1AbC", False),
+        ("", False),
+        (None, False),  # no name, no proof
+    ],
+)
+def test_a_document_is_in_a_corpus_only_under_its_own_store(name, inside):
+    assert corpus.in_corpus(ANOMA, name) is inside
+
+
+def _passage(text: str, doc_id: str, documents: tuple) -> workspace.Passage:
+    return workspace.Passage(
+        text=text,
+        refs=[Ref(type="doc", id=doc_id, title=f"Title {doc_id}")],
+        documents=documents,
+    )
+
+
+def test_passages_from_outside_the_corpus_are_dropped_and_logged(monkeypatch, caplog):
+    other = _doc("dna", "canary")
+    mixed = workspace.WorkspaceResult(
+        text="Fifteen days, or twenty.",
+        passages=[
+            _passage("In scope.", "inside", (_doc("anoma", "inside"),)),
+            _passage("Secret canary text.", "canary", (other,)),
+            _passage("A uri-only reference.", "nameless", (None,)),
+            _passage("Built without names.", "unknown", ()),
+            # Named after an in-scope document, but read partly from outside.
+            workspace.Passage(
+                text="Half in, half out.",
+                refs=[Ref(type="doc", id="half"), Ref(type="doc", id="canary")],
+                documents=(_doc("anoma", "half"), other),
+            ),
+        ],
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=mixed)
+    assert [p["document_id"] for p in out["passages"]] == ["inside"]
+    [line] = [r.getMessage() for r in caplog.records]
+    assert line.startswith("corpus anoma: dropped 4 passage(s) not in its store")
+    assert ANOMA.data_store_id in line and "kept=1" in line
+    assert other in line and "<no document name>" in line
+    assert line.count(other) == 1  # each name once
+    for text in ("canary text", "uri-only", "Half in"):
+        assert text not in caplog.text  # names only, never passage text
+
+
+def test_a_corpus_with_every_passage_dropped_reads_found_zero(monkeypatch, caplog):
+    outside = workspace.WorkspaceResult(
+        text="From some other drive.",
+        passages=[_passage("Elsewhere.", "x", (_doc("dna", "x"),))],
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=outside)
+    assert out["passages"] == [] and out["found"] == 0 and "_summary" not in out
+    assert "dropped 1 passage(s)" in caplog.text and "kept=0" in caplog.text
+
+
+def test_the_raw_document_name_is_threaded_from_the_reply_to_the_filter(monkeypatch):
+    # End to end through the accumulator: the reply's documentMetadata.document
+    # reaches the filter, though the wire's Ref keeps only its last segment.
+    def ref(document: str | None, title: str) -> dict:
+        meta = {"title": title, "uri": f"https://docs.google.com/d/{title}"}
+        if document:
+            meta["document"] = document
+        return {"documentMetadata": meta}
+
+    acc = workspace._Accumulator()
+    acc.fold(
+        {
+            "answer": {
+                "replies": [
+                    {
+                        "groundedContent": {
+                            "content": {"text": "abc"},
+                            "textGroundingMetadata": {
+                                "segments": [
+                                    {"text": "from the corpus", "referenceIndices": [0]},
+                                    {"text": "from elsewhere", "referenceIndices": [1]},
+                                    {"text": "from a uri only", "referenceIndices": [2]},
+                                ],
+                                "references": [
+                                    ref(_doc("anoma", "in1"), "in1"),
+                                    ref(_doc("dna", "out1"), "out1"),
+                                    ref(None, "nameless"),
+                                ],
+                            },
+                        }
+                    }
+                ]
+            }
+        }
+    )
+    result = acc.result()
+    assert [p.documents for p in result.passages] == [
+        (_doc("anoma", "in1"),),
+        (_doc("dna", "out1"),),
+        (None,),
+    ]
+    assert [p.refs[0].id for p in result.passages] == ["in1", "out1", "nameless"]
+    out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=result)
+    assert [p["document_id"] for p in out["passages"]] == ["in1"]

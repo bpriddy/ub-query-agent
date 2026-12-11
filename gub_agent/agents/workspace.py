@@ -56,6 +56,12 @@ MAX_VALUE_CHARS = 500
 class Passage:
     text: str
     refs: list[Ref]
+    #: Each ref's raw `documentMetadata.document`, in the same order: the full
+    #: resource name, `…/dataStores/<store>/branches/<n>/documents/<id>`, or
+    #: None where the reference named only a uri. `Ref` is the wire's shape and
+    #: keeps only the last segment; a corpus needs the whole name to keep only
+    #: its own store's passages (tools/corpus.py:in_corpus). Empty when unknown.
+    documents: tuple[str | None, ...] = ()
 
 
 @dataclass
@@ -288,11 +294,18 @@ def ref_type(data_store_id: str | None, uri: str | None) -> str:
     }.get(host, "other")
 
 
+def _document_name(raw: Any) -> str | None:
+    """A reference's raw `documentMetadata.document`, when it has one."""
+    meta = (raw or {}).get("documentMetadata") if isinstance(raw, dict) else None
+    document = meta.get("document") if isinstance(meta, dict) else None
+    return document if isinstance(document, str) and document else None
+
+
 def _to_ref(raw: Any) -> Ref | None:
     meta = (raw or {}).get("documentMetadata") if isinstance(raw, dict) else None
     if not isinstance(meta, dict):
         return None
-    document = meta.get("document") if isinstance(meta.get("document"), str) else None
+    document = _document_name(raw)
     uri = meta.get("uri") if isinstance(meta.get("uri"), str) else None
     if not document and not uri:
         return None
@@ -360,6 +373,7 @@ class _Accumulator:
                     continue
                 passage = reply_text[start:end]
             resolved: list[Ref] = []
+            names: list[str | None] = []
             for raw_index in seg.get("referenceIndices") or []:
                 i = _index(raw_index)
                 if i is None:
@@ -381,8 +395,11 @@ class _Accumulator:
                     resolved = []
                     break
                 resolved.append(ref)
+                names.append(_document_name(raw))
             if passage.strip() and resolved:
-                self.passages.append(Passage(text=passage.strip(), refs=resolved))
+                self.passages.append(
+                    Passage(text=passage.strip(), refs=resolved, documents=tuple(names))
+                )
 
     def result(self) -> WorkspaceResult:
         return WorkspaceResult(

@@ -25,7 +25,8 @@ into:
 
 Each passage Gemini Enterprise grounded its answer in is one evidence row,
 `<document id>#<n>`, like the handbook's (tools/handbook.py), so a cited fact
-maps back to its document. Facts report as the `workspace` source: it IS
+maps back to its document. Only passages read from the corpus's own data store
+are kept (`in_corpus`). Facts report as the `workspace` source: it IS
 Gemini Enterprise over Workspace, and UB reads an unknown source as `ub`.
 """
 
@@ -165,6 +166,71 @@ _NOT_CONNECTED = {
 }
 
 
+# ── scope: only this corpus's own documents ──────────────────────────────────
+#
+# With the Drive connectors in ACTIONS mode, Gemini Enterprise's Drive tools
+# (`search_files`, `list_recent_files`) are not bound to the corpus's store, so
+# a passage can come from any file the person can open (gemini-drives
+# docs/PLAN.md P1.3). A passage is kept only when every document it was read
+# from sits in this corpus's own data store.
+
+#: The data store segment of a document's resource name. Only the store id is
+#: compared, not the project or collection before it, which a reply may spell
+#: differently (a project number or id, another collection).
+_STORE_SEGMENT = re.compile(r"(?:^|/)dataStores/([^/]+)/")
+#: Names listed in one drop's log line; the count covers the rest.
+_MAX_LOGGED_NAMES = 10
+
+
+def in_corpus(corpus: Corpus, document_name: str | None) -> bool:
+    """Whether a document, by its raw `documentMetadata.document`, sits in
+    this corpus's own data store:
+    `…/dataStores/<corpus.data_store_id>/branches/<n>/documents/<id>`.
+
+    No name is no proof, so it is False: a reference that named only a uri
+    cannot be shown to be in the corpus, and the canary rule (P1.3: a file
+    outside the corpus is never cited) wins over losing a real passage.
+
+    TODO(probe P1.1): this pattern comes from Discovery Engine's resource
+    naming, not yet from a live answer. Confirm it against the raw
+    `documentMetadata` of live answers in ACTIONS mode (gemini-drives
+    docs/PLAN.md P1.1), and that ACTIONS replies name a document at all. If
+    they name documents some other way, every passage is dropped (each drop
+    logged: `corpus <id>: dropped …`) and the corpus reads found: 0.
+    """
+    if not document_name:
+        return False
+    match = _STORE_SEGMENT.search(document_name)
+    return match is not None and match.group(1) == corpus.data_store_id
+
+
+def _outside(corpus: Corpus, passage: workspace.Passage) -> list[str | None]:
+    """The document names of a passage that fail `in_corpus`, one per ref
+    (None for a ref with no name). Empty: every ref is in the corpus. Every
+    ref counts, not just the first the row is named after: a passage read
+    partly from a file outside the corpus is outside it."""
+    names = list(passage.documents[: len(passage.refs)])
+    names += [None] * (len(passage.refs) - len(names))
+    return [name for name in names if not in_corpus(corpus, name)]
+
+
+def _log_dropped(corpus: Corpus, dropped: int, kept: int, names: list[str | None]) -> None:
+    """One warning per search that dropped anything: never silently. Names
+    only, never passage text."""
+    distinct = list(dict.fromkeys(name or "<no document name>" for name in names))
+    shown = ", ".join(distinct[:_MAX_LOGGED_NAMES])
+    more = len(distinct) - _MAX_LOGGED_NAMES
+    logger.warning(
+        "corpus %s: dropped %d passage(s) not in its store %s (kept=%d): %s%s",
+        corpus.id,
+        dropped,
+        corpus.data_store_id,
+        kept,
+        shown,
+        f" (+{more} more)" if more > 0 else "",
+    )
+
+
 def _auth_required(corpus: Corpus) -> dict[str, Any]:
     """The person has not authorised the corpus's Drive connector in Gemini
     Enterprise (streamAssist's `connectorAuthErrors`). 403, not 401: their
@@ -236,10 +302,17 @@ async def search(
         }
 
     passages: list[dict[str, Any]] = []
+    dropped = 0
+    outside: list[str | None] = []
     for passage in result.passages:
         ref = passage.refs[0] if passage.refs else None
         document = _UNSAFE_ID.sub("_", ref.id)[:200] if ref and ref.id else ""
         if not document or not passage.text.strip():
+            continue
+        failed = _outside(corpus, passage)
+        if failed:
+            dropped += 1
+            outside += failed
             continue
         row: dict[str, Any] = {
             "id": row_id(document, len(passages)),
@@ -252,6 +325,9 @@ async def search(
         passages.append(row)
         if len(passages) >= MAX_PASSAGES:
             break
+    if dropped:
+        # All dropped: the empty result below, and this line says why.
+        _log_dropped(corpus, dropped, len(passages), outside)
     if result.unauthorized_connectors:
         # The person has not let Gemini Enterprise's Drive connector read for
         # them (or that consent expired or was revoked): the connector could
