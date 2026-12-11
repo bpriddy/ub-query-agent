@@ -540,6 +540,19 @@ KNOWLEDGE_SOURCE: bool = os.environ.get("KNOWLEDGE_SOURCE", "0").lower() in (
 # the engine's tools and prompts are unchanged. Read at import.
 CORPUS_SOURCE: bool = os.environ.get("CORPUS_SOURCE", "0").lower() in ("1", "true", "yes")
 
+# How a corpus tool reads its Gemini Enterprise app (tools/corpus.py).
+# `assist`, the default: streamAssist, Gemini's agentic layer answering from the
+# corpus. `search`: the app's ranked search (servingConfigs/default_search),
+# as the person, with the model's other wordings and title matches first, as
+# the HR handbook relay ranks. A proposal (gemini-drives docs/PLAN.md P1,
+# gemini-drives#2): through the API streamAssist returns no references and
+# needs a per-person consent in the Gemini Enterprise web app; search returns
+# the documents with links and needs no consent. Anything else reads as
+# `assist`. Read at import for the tools' signatures, at call time for the call.
+CORPUS_MODE: str = os.environ.get("CORPUS_MODE", "assist").strip().lower()
+if CORPUS_MODE not in ("assist", "search"):
+    CORPUS_MODE = "assist"
+
 # Workspace as a /ask source (gub-agent#90, agents/workspace.py): Gemini
 # Enterprise's streamAssist, called as the person with the token the query
 # agent service puts in `temp:workspace_token`. WORKSPACE_ENGINE is the Gemini
