@@ -53,6 +53,11 @@ MAX_ANSWER = 4000
 MAX_TEXT = 1500
 #: Passages per call.
 MAX_PASSAGES = 12
+#: The longest corpus name put in front of a passage's title, "…" included.
+#: The prefixed title becomes the document's stored title in UB and Ava, and
+#: UB's `plain()` cuts a title at 120 characters: a long name leaves the
+#: document's own title room.
+MAX_TITLE_PREFIX = 40
 
 _SLASH = re.compile(r"^\s*/([A-Za-z][A-Za-z0-9-]*)(?:\s+(.*))?\s*$", re.DOTALL)
 _UNSAFE_ID = re.compile(r"[^A-Za-z0-9_-]")
@@ -249,6 +254,18 @@ def _auth_required(corpus: Corpus) -> dict[str, Any]:
     }
 
 
+def passage_title(corpus: Corpus, title: str | None) -> str:
+    """`<corpus name>: <title>`, so an answer names the corpus a document came
+    from: clients label a `workspace` fact by its ref's title (gemini-drives
+    docs/PLAN.md P11). The name is capped at MAX_TITLE_PREFIX. A document
+    with no title is named by the corpus alone, never by nothing."""
+    name = corpus.name.strip()
+    if len(name) > MAX_TITLE_PREFIX:
+        name = name[: MAX_TITLE_PREFIX - 1].rstrip() + "…"
+    title = (title or "").strip()
+    return f"{name}: {title}" if title else name
+
+
 def row_id(document_id: str, n: int) -> str:
     return f"{document_id}#{n}"
 
@@ -317,7 +334,7 @@ async def search(
         row: dict[str, Any] = {
             "id": row_id(document, len(passages)),
             "document_id": document,
-            "title": (ref.title or "") if ref else "",
+            "title": passage_title(corpus, ref.title if ref else None),
             "text": passage.text.strip()[:MAX_TEXT],
         }
         if ref and ref.uri:

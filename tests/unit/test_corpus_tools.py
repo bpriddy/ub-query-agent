@@ -11,7 +11,9 @@ takes it, and turns grounded passages into colon-free evidence rows; no call
 without a token; failures come back as error dicts; and a cited passage
 becomes a `workspace` fact naming its document, while the summary is never citable.
 A connector the person has not authorised, and a question Gemini Enterprise
-skipped, are said as such, never as "nothing found".
+skipped, are said as such, never as "nothing found". Only passages from the
+corpus's own data store are kept, and every drop is logged. A passage's title
+names its corpus, and a corpus turn's progress line counts what it found.
 """
 
 from __future__ import annotations
@@ -22,12 +24,24 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from google.adk.agents import BaseAgent
+from google.adk.events import Event, EventActions
+from google.adk.runners import InMemoryRunner
+from google.genai import types as genai_types
 
 from gub_agent.agents import workspace
-from gub_agent.agents.ask import SourceLog, build_response, source_of
+from gub_agent.agents.ask import (
+    ASK_ANSWER_KEY,
+    PROGRESS_KEY,
+    AskTurn,
+    SourceLog,
+    build_response,
+    source_of,
+)
 from gub_agent.agents.evidence_index import evidence_index, record_evidence, reset_evidence_index
+from gub_agent.agents.formatter import ANSWER_STATE_KEY
 from gub_agent.schemas.answer import AnswerPayload
-from gub_agent.schemas.ask import Ref
+from gub_agent.schemas.ask import AskResponse, Ref
 from gub_agent.tools import corpus
 
 from .test_format_gate import _valid_dict
@@ -166,7 +180,7 @@ def test_a_search_calls_its_own_engine_and_store_as_the_person(monkeypatch):
             {
                 "id": "doc_A1_b#0",
                 "document_id": "doc_A1_b",
-                "title": "LA PTO policy",
+                "title": "Anoma (HR handbook): LA PTO policy",
                 "text": "Employees in LA accrue 15 days of PTO.",
                 "link": "https://drive/a",
             }
@@ -513,3 +527,143 @@ def test_the_raw_document_name_is_threaded_from_the_reply_to_the_filter(monkeypa
     assert [p.refs[0].id for p in result.passages] == ["in1", "out1", "nameless"]
     out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=result)
     assert [p["document_id"] for p in out["passages"]] == ["in1"]
+
+
+# ── answers name the corpus (gemini-drives docs/PLAN.md P11) ─────────────────
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("LA PTO policy", "Anoma (HR handbook): LA PTO policy"),
+        ("  LA PTO policy ", "Anoma (HR handbook): LA PTO policy"),
+        ("", "Anoma (HR handbook)"),  # no title: the corpus alone, never nothing
+        ("   ", "Anoma (HR handbook)"),
+        (None, "Anoma (HR handbook)"),
+    ],
+)
+def test_a_passage_title_names_its_corpus(title, expected):
+    assert corpus.passage_title(ANOMA, title) == expected
+
+
+def test_a_long_corpus_name_is_capped_in_the_title():
+    from dataclasses import replace
+
+    long = replace(ANOMA, name="The Agency's Complete Library of Every Pitch Ever Written")
+    title = corpus.passage_title(long, "Cars, 2019")
+    prefix, rest = title.split(": ", 1)
+    assert len(prefix) <= corpus.MAX_TITLE_PREFIX
+    assert prefix == "The Agency's Complete Library of Every…"
+    assert rest == "Cars, 2019"
+    assert corpus.passage_title(long, "") == prefix
+
+
+def test_the_prefixed_title_reaches_the_wire_ref(monkeypatch):
+    # search() → the evidence index → build_response → AskFact.ref.title.
+    out, _ = _run(monkeypatch, "search_anoma", "How much PTO do I get?", office="LA")
+    ctx = SimpleNamespace(invocation_id="inv-corpus-title")
+    reset_evidence_index(ctx)
+    record_evidence(SimpleNamespace(name="search_anoma"), {}, ctx, out)
+    log = SourceLog()
+    log.called("search_anoma")
+    log.answered("search_anoma", out)
+    response = build_response(
+        _payload("search_anoma:doc_A1_b#0:text"), evidence_index(ctx.invocation_id), log, None
+    )
+    [fact] = response.facts
+    assert fact.ref is not None
+    assert (fact.ref.type, fact.ref.id, fact.ref.title, fact.ref.uri) == (
+        "document",
+        "doc_A1_b",
+        "Anoma (HR handbook): LA PTO policy",
+        "https://drive/a",
+    )
+
+
+def test_a_found_count_counts_cited_corpus_documents_not_result_scalars():
+    from gub_agent.agents.ask import found_counts
+
+    ctx = SimpleNamespace(invocation_id="inv-corpus-count")
+    reset_evidence_index(ctx)
+    second = {**ROW, "id": "doc_A1_b#1", "text": "Carry-over is capped at 5 days."}
+    record_evidence(SimpleNamespace(name="search_anoma"), {}, ctx, {"passages": [ROW, second]})
+    record_evidence(
+        SimpleNamespace(name="search_dna"),
+        {},
+        ctx,
+        {"passages": [], "found": 0, "message": "DNA has nothing on this."},
+    )
+    index = evidence_index(ctx.invocation_id)
+    base = _valid_dict()
+    [template] = base["facts"]
+    cited = ["search_anoma:doc_A1_b#0:text", "search_anoma:doc_A1_b#1:text", "search_dna:message"]
+    base["facts"] = [{**template, "evidence_id": e, "entity_id": None} for e in cited]
+    base["citations"] = cited
+    log = SourceLog()
+    log.called("search_anoma")
+    log.answered("search_anoma", {"passages": [ROW, second]})
+    response = build_response(AnswerPayload.model_validate(base), index, log, None)
+    # Two passages of one document, and a citation of DNA's "nothing found".
+    assert found_counts(response, index, 0)["workspace"] == 1
+    assert found_counts(response, index, 2)["workspace"] == 3
+
+
+class _CorpusRoot(BaseAgent):
+    """A corpus-only turn: the executor searches a corpus, then the format
+    gate's payload cites the passage."""
+
+    async def _run_async_impl(self, ctx):
+        reset_evidence_index(ctx)
+        call = genai_types.FunctionCall(name="search_anoma", args={"question": "PTO?"})
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            content=genai_types.Content(role="model", parts=[genai_types.Part(function_call=call)]),
+        )
+        out = {"_summary": "15 days.", "passages": [ROW]}
+        record_evidence(SimpleNamespace(name="search_anoma"), {}, ctx, out)
+        answer = genai_types.FunctionResponse(name="search_anoma", response=out)
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            content=genai_types.Content(
+                role="user", parts=[genai_types.Part(function_response=answer)]
+            ),
+        )
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            actions=EventActions(
+                state_delta={
+                    ANSWER_STATE_KEY: _payload("search_anoma:doc_A1_b#0:text").model_dump(
+                        exclude_none=True
+                    )
+                }
+            ),
+        )
+
+
+async def test_a_corpus_turn_says_what_it_found_in_workspace(monkeypatch):
+    from gub_agent import config
+
+    monkeypatch.setattr(config, "WORKSPACE_ENGINE", "")  # no Workspace call: ws.items == 0
+    runner = InMemoryRunner(agent=AskTurn(name="ask", sub_agents=[_CorpusRoot(name="r")]))
+    session = await runner.session_service.create_session(app_name=runner.app_name, user_id="u")
+    message = genai_types.Content(role="user", parts=[genai_types.Part(text="/hr PTO?")])
+    streamed = [
+        e async for e in runner.run_async(user_id="u", session_id=session.id, new_message=message)
+    ]
+    progress = [
+        e.custom_metadata[PROGRESS_KEY]
+        for e in streamed
+        if PROGRESS_KEY in (e.custom_metadata or {})
+    ]
+    answer = AskResponse.model_validate(streamed[-1].custom_metadata[ASK_ANSWER_KEY])
+    assert answer.sources["workspace"].status == "ok"
+    assert [(f.source, f.ref.id) for f in answer.facts if f.ref] == [("workspace", "doc_A1_b")]
+    assert progress[-1] == {
+        "step": "source",
+        "text": "Found 1 item in Workspace",
+        "source": "workspace",
+        "status": "ok",
+    }

@@ -342,6 +342,34 @@ def build_response(
     )
 
 
+def found_counts(
+    response: AskResponse, index: dict[str, dict[str, Any]], workspace_items: int
+) -> dict[Source, int]:
+    """What each source's progress line says was found: UB's records; for
+    Workspace, the items its own call grounded plus the distinct documents
+    the answer cites from the corpora (a corpus reports as `workspace`, and
+    on a corpus turn the Workspace call grounds nothing, so without them the
+    line said "Checked Workspace" over an answer quoting a corpus); for the
+    handbook, the distinct documents the answer cites.
+
+    A corpus document counts only from a passage row (`<document>#<n>`): a
+    citation of the result's own `found` or `message` names no document."""
+    corpus_documents = set()
+    for fact in response.facts:
+        tool = _tool_of(fact.evidence_id, index)
+        if tool not in corpus.TOOL_NAMES or fact.ref is None:
+            continue
+        row = fact.evidence_id[len(tool) + 1 :].split(":", 1)[0]
+        if "#" in row:
+            corpus_documents.add(fact.ref.id)
+    handbook_documents = {f.ref.id for f in response.facts if f.source == "knowledge" and f.ref}
+    return {
+        "ub": len(response.records),
+        "workspace": workspace_items + len(corpus_documents),
+        "knowledge": len(handbook_documents),
+    }
+
+
 def error_response(
     code: str, message: str, log: SourceLog, conversation_id: str | None
 ) -> AskResponse:
@@ -525,23 +553,20 @@ class AskTurn(BaseAgent):
                 actions=EventActions(state_delta=ws.session_delta),
             )
 
+        index = evidence_index(ctx.invocation_id)
         response = build_response(
             AnswerPayload.model_validate(payload),
-            evidence_index(ctx.invocation_id),
+            index,
             log,
             conversation_id,
             workspace_facts=ws.facts,
         )
+        counts = found_counts(response, index, ws.items)
         for source, report in response.sources.items():
             if report.status == "skipped":
                 continue
             name = SOURCE_NAMES[source]
-            documents = {f.ref.id for f in response.facts if f.source == "knowledge" and f.ref}
-            found = {
-                "ub": len(response.records),
-                "workspace": ws.items,
-                "knowledge": len(documents),
-            }.get(source, 0)
+            found = counts.get(source, 0)
             noun = {"workspace": "item", "knowledge": "document"}.get(source, "record")
             if report.error is not None:
                 text = f"Couldn't read {name} ({report.error.code})"
