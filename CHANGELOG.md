@@ -6,6 +6,10 @@ describe what controls were added; operational detail that could narrow
 an attacker's search space (which values lived where, timing of rotations,
 remaining exposures) lives in internal notes instead of this public log.
 
+### Changed (<YYYY-MM-DD>: date it when the prod deploy ships it)
+
+- **The HR handbook relay is off; corpus `anoma` answers HR questions (gemini-drives `docs/PLAN.md` §6).** `deploy-prod.env` sets `KNOWLEDGE_SOURCE=0`: `search_hr_handbook` and the handbook section leave the executor, and `sources.knowledge` is still reported `skipped`, so UB and its clients see no change of shape (pinned in `test_knowledge_source_gate.py`). UB's `/relay/handbook` route and `HANDBOOK_RELAY_CONFIG` stay for rollback: `KNOWLEDGE_SOURCE=1` and redeploy. `deploy-sandbox.env` matches prod's sources (`KNOWLEDGE_SOURCE=0`, `CORPUS_SOURCE=1`) for direct engine experiments; the sandbox is not on UB's `/ask` path (P13).
+
 ### Fixed (2026-12-11)
 
 - **A corpus says why it found nothing, and keeps to its own store (gemini-drives `docs/PLAN.md` P3, P4, P1.3).**
