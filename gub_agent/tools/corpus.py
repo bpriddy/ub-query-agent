@@ -343,17 +343,20 @@ async def search(
         if len(passages) >= MAX_PASSAGES:
             break
     if dropped:
-        # All dropped: the empty result below, and this line says why.
+        # Some or all dropped: this line says why.
         _log_dropped(corpus, dropped, len(passages), outside)
     if result.unauthorized_connectors:
         # The person has not let Gemini Enterprise's Drive connector read for
         # them (or that consent expired or was revoked): the connector could
         # not search, which is not "the corpus has nothing on this".
+        # With nothing found it is CORPUS_AUTH_REQUIRED, named in the line so
+        # the daily count (gemini-drives docs/PLAN.md §10) can find it.
         logger.warning(
-            "corpus %s: connectors not authorised: %s (passages=%d)",
+            "corpus %s: connectors not authorised: %s (passages=%d)%s",
             corpus.id,
             ", ".join(result.unauthorized_connectors),
             len(passages),
+            "" if passages else ": CORPUS_AUTH_REQUIRED",
         )
         if not passages:
             return _auth_required(corpus)
@@ -385,7 +388,11 @@ async def search(
         }
     # `_summary`: the evidence index and the grounding store skip `_` keys, so
     # the executor reads Gemini Enterprise's answer but can never cite it or
-    # ground a number in it (agents/evidence_index.py).
+    # ground a number in it (agents/evidence_index.py). When a passage was
+    # dropped, the answer may quote it, so it is left out: the executor reads
+    # only what the corpus holds.
+    if dropped:
+        return {"passages": passages}
     return {"_summary": result.text[:MAX_ANSWER], "passages": passages}
 
 

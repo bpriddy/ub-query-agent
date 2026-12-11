@@ -348,6 +348,7 @@ def test_an_unauthorised_connector_is_auth_required_not_nothing_found(monkeypatc
     }
     assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert CONNECTOR in caplog.text and "passages=0" in caplog.text
+    assert "CORPUS_AUTH_REQUIRED" in caplog.text  # the daily count's key
 
     # A failed source, with the code UB gets; no link for a client to drop.
     log = SourceLog()
@@ -380,6 +381,7 @@ def test_passages_found_despite_an_unauthorised_connector_are_kept(monkeypatch, 
     assert [p["document_id"] for p in out["passages"]] == ["doc_A1_b"]
     assert out["_summary"] == RESULT.text
     assert CONNECTOR in caplog.text and "passages=1" in caplog.text
+    assert "CORPUS_AUTH_REQUIRED" not in caplog.text
 
 
 def test_a_skipped_question_is_not_nothing_found(monkeypatch):
@@ -463,6 +465,8 @@ def test_passages_from_outside_the_corpus_are_dropped_and_logged(monkeypatch, ca
     with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
         out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=mixed)
     assert [p["document_id"] for p in out["passages"]] == ["inside"]
+    # Gemini Enterprise's answer may quote what was dropped: not passed on.
+    assert "_summary" not in out
     [line] = [r.getMessage() for r in caplog.records]
     assert line.startswith("corpus anoma: dropped 4 passage(s) not in its store")
     assert ANOMA.data_store_id in line and "kept=1" in line
