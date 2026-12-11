@@ -234,6 +234,52 @@ def test_the_engines_reasons_map_to_codes_the_person_can_act_on(status, reason, 
     assert (err.link is not None) == has_link
 
 
+def _error_body(message: str) -> list:
+    return [{"error": {"code": 400, "message": message, "status": "FAILED_PRECONDITION"}}]
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        # The seat pool is full and the person holds no seat (gemini-drives
+        # docs/PLAN.md P3): the same answer as an inactive licence.
+        (
+            "Unable to assign a license to the user: reached license config quota "
+            "for projects/843516467880/locations/global/licenseConfigs/default.",
+            "WORKSPACE_NO_LICENSE",
+        ),
+        # Any other failed precondition is not about a licence.
+        ("Engine is not ready to serve requests.", "WORKSPACE_UNAVAILABLE"),
+        # Nor is a bare "quota": only the full phrase counts.
+        ("Quota exceeded for quota metric 'Assist requests'.", "WORKSPACE_UNAVAILABLE"),
+    ],
+)
+async def test_a_full_seat_pool_reads_as_no_licence(message, code):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json=_error_body(message))
+
+    with pytest.raises(workspace.StreamAssistError) as err:
+        await workspace.stream_assist(
+            engine=ENGINE,
+            data_store_ids=[],
+            token=TOKEN,
+            query="q",
+            session=None,
+            client=_client(handler),
+        )
+    assert (err.value.status, err.value.reason) == (400, "FAILED_PRECONDITION")
+    error = workspace.source_error(err.value, "https://ge/app")
+    assert error.code == code
+    assert error.link is None
+    if code == "WORKSPACE_NO_LICENSE":
+        assert error.message == "You don't have a Gemini Enterprise licence."
+
+
+def test_the_quota_phrase_on_another_status_is_not_a_licence_gap():
+    err = workspace.StreamAssistError(503, "UNAVAILABLE", "reached license config quota")
+    assert workspace.source_error(err, None).code == "WORKSPACE_UNAVAILABLE"
+
+
 def test_a_reason_is_read_from_the_error_details():
     raw = json.dumps(
         [{"error": {"status": "PERMISSION_DENIED", "details": [{"reason": "LICENSE_INACTIVE"}]}}]

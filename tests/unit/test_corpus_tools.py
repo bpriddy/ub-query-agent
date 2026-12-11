@@ -172,10 +172,34 @@ def test_no_token_no_call(monkeypatch):
     assert out["code"] == "WORKSPACE_NOT_CONNECTED"
 
 
+# A full seat pool, as streamAssist answers it: a one-element array holding a
+# 400 FAILED_PRECONDITION. "reached license config quota" is the phrase prod
+# logged (gemini-drives docs/PLAN.md P3); the rest of the wording is a sample.
+QUOTA_BODY = json.dumps(
+    [
+        {
+            "error": {
+                "code": 400,
+                "message": (
+                    "Unable to assign a license to the user: reached license config quota "
+                    "for projects/843516467880/locations/global/licenseConfigs/default."
+                ),
+                "status": "FAILED_PRECONDITION",
+            }
+        }
+    ]
+)
+
+
 def test_a_failed_call_is_an_error_dict(monkeypatch):
-    err = workspace.StreamAssistError(400, "FAILED_PRECONDITION", "quota")
+    # Built as workspace._attempt builds it from the response.
+    err = workspace.StreamAssistError(400, workspace.error_reason(QUOTA_BODY), QUOTA_BODY[:500])
+    assert err.reason == "FAILED_PRECONDITION"
     out, _ = _run(monkeypatch, "search_dna", "angry clients", raises=err)
-    assert out["error"] is True and out["status"] == 400 and out["code"]
+    assert out["error"] is True and out["status"] == 400
+    # No seat for the person: a licence gap, not "Gemini Enterprise is down".
+    assert out["code"] == "WORKSPACE_NO_LICENSE"
+    assert out["message"] == "You don't have a Gemini Enterprise licence."
 
 
 def test_any_other_failure_is_an_error_dict_not_a_crash(monkeypatch):

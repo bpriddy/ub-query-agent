@@ -456,6 +456,19 @@ def not_connected(connect_url: str | None) -> SourceError:
     )
 
 
+#: What Discovery Engine says when the person holds no seat and the pool has
+#: none left to give: a 400 FAILED_PRECONDITION whose message says it "reached
+#: license config quota". FAILED_PRECONDITION alone is no licence signal (other
+#: preconditions give it too), so the message is what tells them apart. It sits
+#: near the start of the body, well inside the 500 characters kept as `detail`.
+LICENSE_QUOTA_PHRASE = "license config quota"
+
+
+def is_license_quota(err: StreamAssistError) -> bool:
+    """The person has no seat, and none is free to assign to them."""
+    return err.status == 400 and LICENSE_QUOTA_PHRASE in (err.detail or "").lower()
+
+
 def source_error(err: StreamAssistError, app_url: str | None) -> SourceError:
     """What a failed call tells the caller. The person's own access gaps say
     what to do; anything else names the engine's reason."""
@@ -465,7 +478,7 @@ def source_error(err: StreamAssistError, app_url: str | None) -> SourceError:
             message="Open Gemini Enterprise once to finish setting it up, then ask again.",
             link=app_url or None,
         )
-    if err.reason == "LICENSE_INACTIVE":
+    if err.reason == "LICENSE_INACTIVE" or is_license_quota(err):
         return SourceError(
             code="WORKSPACE_NO_LICENSE",
             message="You don't have a Gemini Enterprise licence.",
