@@ -271,9 +271,11 @@ def row_id(document_id: str, n: int) -> str:
 
 
 def document_of(row: str) -> str | None:
-    """The document id a passage row came from (`row_id` reversed)."""
-    head = row.split("#", 1)[0]
-    return head or None
+    """The document id a passage row came from (`row_id` reversed). A key
+    with no `#` is one of the result's scalars (`found`, `message`,
+    `skipped`): it names no document, so None."""
+    head, sep, _ = row.partition("#")
+    return head if sep and head else None
 
 
 def _token(tool_context: Any) -> str | None:

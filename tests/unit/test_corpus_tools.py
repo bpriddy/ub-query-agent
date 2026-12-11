@@ -607,7 +607,15 @@ def test_a_found_count_counts_cited_corpus_documents_not_result_scalars():
     log.called("search_anoma")
     log.answered("search_anoma", {"passages": [ROW, second]})
     response = build_response(AnswerPayload.model_validate(base), index, log, None)
-    # Two passages of one document, and a citation of DNA's "nothing found".
+    # Two passages of one document, and a citation of DNA's "nothing found",
+    # which names the corpus, not a document called "message".
+    assert [f.ref.model_dump() if f.ref else None for f in response.facts][2] == {
+        "type": "corpus",
+        "id": "dna",
+        "title": "DNA",
+        "uri": None,
+    }
+    assert [f.ref.type for f in response.facts] == ["document", "document", "corpus"]
     assert found_counts(response, index, 0)["workspace"] == 1
     assert found_counts(response, index, 2)["workspace"] == 3
 
@@ -671,3 +679,11 @@ async def test_a_corpus_turn_says_what_it_found_in_workspace(monkeypatch):
         "source": "workspace",
         "status": "ok",
     }
+
+
+@pytest.mark.parametrize(
+    "row, document",
+    [("doc_A1_b#0", "doc_A1_b"), ("message", None), ("found", None), ("#3", None), ("", None)],
+)
+def test_only_a_passage_row_names_a_document(row, document):
+    assert corpus.document_of(row) == document

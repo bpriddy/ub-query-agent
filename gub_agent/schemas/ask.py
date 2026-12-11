@@ -55,7 +55,9 @@ class Ref(BaseModel):
     document its passage came from: `type="document"`, the Drive file id. A
     corpus fact's (tools/corpus.py) is a `document` too, but its `id` is
     Gemini Enterprise's document id as the evidence row holds it, and its
-    title starts with the corpus's name."""
+    title starts with the corpus's name. A fact read from a corpus result
+    itself (its `found` or `message`: "nothing on this") names the corpus:
+    `type="corpus"`, the corpus id, its name, no `uri`."""
 
     type: str
     id: str

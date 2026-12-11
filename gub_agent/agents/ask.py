@@ -206,6 +206,12 @@ def _handbook_ref(evidence_id: str, index: dict[str, dict[str, Any]]) -> Ref | N
     return _passage_ref(evidence_id, index, handbook.document_of)
 
 
+def _corpus_ref(tool: str) -> Ref:
+    """The corpus itself, for a fact read from a corpus result's own scalars."""
+    c = corpus.BY_TOOL[tool]
+    return Ref(type="corpus", id=c.id, title=c.name)
+
+
 def _passage_ref(
     evidence_id: str,
     index: dict[str, dict[str, Any]],
@@ -309,12 +315,12 @@ def build_response(
         tool = _tool_of(fact.evidence_id, index)
         source = source_of(tool)
         if tool in corpus.TOOL_NAMES:
+            # A passage row names its document. A scalar of the result (its
+            # `found`, `message` or `skipped`, "DNA has nothing on this") was
+            # read from the corpus, not from a document: its ref names the
+            # corpus. Every cited row stays a fact (AskResponse checks that).
             ref = _passage_ref(fact.evidence_id, index, corpus.document_of)
-            if ref is None:
-                # Not a passage row (a malformed id): no document to name, so
-                # it is not offered as a corpus fact.
-                continue
-            facts.append(AskFact(**fact.model_dump(), source=source, ref=ref))
+            facts.append(AskFact(**fact.model_dump(), source=source, ref=ref or _corpus_ref(tool)))
             continue
         if source == "knowledge":
             ref = _handbook_ref(fact.evidence_id, index)
