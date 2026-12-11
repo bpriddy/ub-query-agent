@@ -263,9 +263,11 @@ async def _workspace_extras(
 ) -> bool:
     """What only this service knows about Workspace, added to the answer:
 
-    - the connect page's link on WORKSPACE_NOT_CONNECTED (Workspace's, and the
-      HR handbook's, which reads Drive with the same grant), from this
-      service's own config, so the link and the page are one environment's;
+    - the connect page's link on WORKSPACE_NOT_CONNECTED (Workspace's, which
+      a corpus also reports when the person has no grant, since a corpus is
+      the `workspace` source; and the HR handbook's, which reads Drive with
+      the same grant), from this service's own config, so the link and the
+      page are one environment's;
     - the one-time reuse notice (#93), when this turn used the person's
       grant and Workspace answered.
 

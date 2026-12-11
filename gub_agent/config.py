@@ -529,8 +529,12 @@ KNOWLEDGE_SOURCE: bool = os.environ.get("KNOWLEDGE_SOURCE", "0").lower() in (
 
 # The corpora as /ask sources (tools/corpus.py): one Gemini Enterprise app per
 # corpus (bpriddy/gemini-drives), searched with streamAssist as the person,
-# with the Google token this service mints into temp:workspace_token (the
-# connection's discoveryengine scope; no Drive scope). Offered only on the /ask
+# with the Google token this service mints into temp:workspace_token. That
+# token carries the connect grant's scopes (query_service/connect.py
+# CONNECT_SCOPES): discoveryengine.assist.readwrite, which streamAssist needs,
+# and drive.readonly for anyone who granted it. Gemini Enterprise's Drive
+# connector reads Drive with its own per-person authorisation (until the person
+# gives it, a corpus says CORPUS_AUTH_REQUIRED). Offered only on the /ask
 # engine (ASK_CONTRACT) and only when on. Each corpus is a `search_<id>` tool;
 # its facts report as `workspace`, which UB already knows. Off, the default,
 # the engine's tools and prompts are unchanged. Read at import.
