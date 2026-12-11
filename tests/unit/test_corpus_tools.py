@@ -10,6 +10,8 @@ engine and store with the turn's token, adds the office only where the corpus
 takes it, and turns grounded passages into colon-free evidence rows; no call
 without a token; failures come back as error dicts; and a cited passage
 becomes a `workspace` fact naming its document, while the summary is never citable.
+A connector the person has not authorised, and a question Gemini Enterprise
+skipped, are said as such, never as "nothing found".
 """
 
 from __future__ import annotations
@@ -303,3 +305,78 @@ def test_a_corpus_is_searched_once_per_pass():
     assert circuit_breaker(ci, {"question": "angry clients"}, ctx) is None
     reset_tool_budget(ctx)  # a critic retry is a new pass
     assert circuit_breaker(dna, {"question": "angry clients"}, ctx) is None
+
+
+# ── auth and skip are not "nothing found" (gemini-drives docs/PLAN.md P4) ────
+
+CONNECTOR = "projects/843516467880/locations/global/collections/corpus-dna/dataConnector"
+
+
+def test_an_unauthorised_connector_is_auth_required_not_nothing_found(monkeypatch, caplog):
+    unauthorised = workspace.WorkspaceResult(
+        text="I can't reach Drive.", unauthorized_connectors=[CONNECTOR]
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_dna", "angry clients", result=unauthorised)
+    assert out == {
+        "error": True,
+        "status": 403,
+        "code": "CORPUS_AUTH_REQUIRED",
+        "message": (
+            "To search DNA, open Gemini Enterprise once and allow Drive access, then ask again."
+        ),
+    }
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert CONNECTOR in caplog.text and "passages=0" in caplog.text
+
+    # A failed source, with the code UB gets; no link for a client to drop.
+    log = SourceLog()
+    log.called("search_dna")
+    log.answered("search_dna", out)
+    report = log.reports()["workspace"]
+    assert report.status == "error"
+    assert report.error is not None
+    assert (report.error.code, report.error.link) == ("CORPUS_AUTH_REQUIRED", None)
+
+
+def test_the_auth_message_is_words_only(monkeypatch):
+    # Ava and Holocron drop every link but UB's /connect.
+    unauthorised = workspace.WorkspaceResult(unauthorized_connectors=[CONNECTOR])
+    for c in corpus.CORPORA:
+        out, _ = _run(monkeypatch, c.tool_name, "a question", result=unauthorised)
+        assert out["code"] == "CORPUS_AUTH_REQUIRED"
+        assert c.name in out["message"]
+        for link in ("http", "://", "www.", ".com"):
+            assert link not in out["message"].lower()
+
+
+def test_passages_found_despite_an_unauthorised_connector_are_kept(monkeypatch, caplog):
+    partly = workspace.WorkspaceResult(
+        text=RESULT.text, passages=RESULT.passages, unauthorized_connectors=[CONNECTOR]
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_anoma", "How much PTO do I get?", result=partly)
+    assert "error" not in out
+    assert [p["document_id"] for p in out["passages"]] == ["doc_A1_b"]
+    assert out["_summary"] == RESULT.text
+    assert CONNECTOR in caplog.text and "passages=1" in caplog.text
+
+
+def test_a_skipped_question_is_not_nothing_found(monkeypatch):
+    skipped = workspace.WorkspaceResult(text="I can only help with work questions.", skipped=True)
+    out, _ = _run(monkeypatch, "search_dna", "tell me a joke", result=skipped)
+    assert out["passages"] == [] and out["found"] == 0 and out["skipped"] is True
+    assert "error" not in out and "_summary" not in out
+    assert "Gemini Enterprise skipped this question" in out["message"]
+    assert "DNA did not answer this question" in out["message"]
+    assert "Do not search it again" in out["message"]
+
+    # The source answered: `ok`, not a failed source.
+    log = SourceLog()
+    log.called("search_dna")
+    log.answered("search_dna", out)
+    assert log.reports()["workspace"].status == "ok"
+
+
+def test_the_executor_is_told_what_skipped_means():
+    assert "`skipped: true`" in corpus.executor_guidance()

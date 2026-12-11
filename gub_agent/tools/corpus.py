@@ -165,6 +165,24 @@ _NOT_CONNECTED = {
 }
 
 
+def _auth_required(corpus: Corpus) -> dict[str, Any]:
+    """The person has not authorised the corpus's Drive connector in Gemini
+    Enterprise (streamAssist's `connectorAuthErrors`). 403, not 401: their
+    token was accepted, so reconnecting at UB's /connect would not help; what
+    is missing is their consent inside Gemini Enterprise. Words only, no link:
+    Ava and Holocron drop every link but UB's /connect (gemini-drives
+    docs/PLAN.md P4)."""
+    return {
+        "error": True,
+        "status": 403,
+        "code": "CORPUS_AUTH_REQUIRED",
+        "message": (
+            f"To search {corpus.name}, open Gemini Enterprise once and allow Drive "
+            f"access, then ask again."
+        ),
+    }
+
+
 def row_id(document_id: str, n: int) -> str:
     return f"{document_id}#{n}"
 
@@ -234,6 +252,33 @@ async def search(
         passages.append(row)
         if len(passages) >= MAX_PASSAGES:
             break
+    if result.unauthorized_connectors:
+        # The person has not let Gemini Enterprise's Drive connector read for
+        # them (or that consent expired or was revoked): the connector could
+        # not search, which is not "the corpus has nothing on this".
+        logger.warning(
+            "corpus %s: connectors not authorised: %s (passages=%d)",
+            corpus.id,
+            ", ".join(result.unauthorized_connectors),
+            len(passages),
+        )
+        if not passages:
+            return _auth_required(corpus)
+    if not passages and result.skipped:
+        # Gemini Enterprise declined the question (assistSkippedReasons): it
+        # was not searched, so "nothing found" would be wrong. Not an error:
+        # the source answered, and searching again gets the same refusal.
+        logger.warning("corpus %s: Gemini Enterprise skipped the question", corpus.id)
+        return {
+            "passages": [],
+            "found": 0,
+            "skipped": True,
+            "message": (
+                f"Gemini Enterprise skipped this question, so {corpus.name} did not "
+                f"answer it. Do not search it again this turn: say plainly that "
+                f"{corpus.name} did not answer this question, not that it has nothing on it."
+            ),
+        }
     if not passages:
         # Nothing grounded: say so plainly, once, and drop Gemini Enterprise's
         # summary, which with nothing found is written from general knowledge.
@@ -322,6 +367,7 @@ def executor_guidance() -> str:
         "plans its own search, so a second try in other words finds nothing new.",
         "`found: 0` means the corpus does not cover it, or the person cannot open",
         "what does: say so plainly, and never fill the gap from general knowledge.",
+        "With `skipped: true` it was not searched: say the corpus did not answer it.",
         "If the tool returns an error, say in one line that the corpus could not be",
         "searched, with the reason it gave.",
     ]
