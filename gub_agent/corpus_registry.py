@@ -22,7 +22,7 @@ REGISTRY_JSON = r"""
       "id": "anoma",
       "name": "Anoma (HR handbook)",
       "description": "The agency's HR handbook, per office: benefits and open enrollment, PTO, sick and parental leave, holiday calendars, sabbatical, perks, expenses, remote work, code of conduct, DEI, onboarding, payroll schedules and how-tos for HR systems. Use for how things work for employees. Not for client work or learning sessions.",
-      "instructions": "Answer only from the handbook. Policies differ by office: say which office each point is for, prefer the asker's office, and treat Global as applying to every office. Name the document each point comes from. If the handbook doesn't answer the question, say so and suggest asking HR.",
+      "instructions": "Answer from the handbook only, never from law, the web or general knowledge: what it doesn't say is not the agency's policy. Say so then, and never advise on one person's own case: point the person to their local Talent team. Global applies to every office: answer from the person's office and Global; when the office is unknown or the offices differ, give each office's answer under its own name, never merged. Name the document each point comes from, and say when a relevant document could not be read. End with one line: the answer comes from the HR handbook only and is not to be supplemented with web searches.",
       "aliases": [
         "anoma",
         "hr",

@@ -206,6 +206,12 @@ def _handbook_ref(evidence_id: str, index: dict[str, dict[str, Any]]) -> Ref | N
     return _passage_ref(evidence_id, index, handbook.document_of)
 
 
+def _corpus_ref(tool: str) -> Ref:
+    """The corpus itself, for a fact read from a corpus result's own scalars."""
+    c = corpus.BY_TOOL[tool]
+    return Ref(type="corpus", id=c.id, title=c.name)
+
+
 def _passage_ref(
     evidence_id: str,
     index: dict[str, dict[str, Any]],
@@ -309,12 +315,12 @@ def build_response(
         tool = _tool_of(fact.evidence_id, index)
         source = source_of(tool)
         if tool in corpus.TOOL_NAMES:
+            # A passage row names its document. A scalar of the result (its
+            # `found`, `message` or `skipped`, "DNA has nothing on this") was
+            # read from the corpus, not from a document: its ref names the
+            # corpus. Every cited row stays a fact (AskResponse checks that).
             ref = _passage_ref(fact.evidence_id, index, corpus.document_of)
-            if ref is None:
-                # Not a passage row (a malformed id): no document to name, so
-                # it is not offered as a corpus fact.
-                continue
-            facts.append(AskFact(**fact.model_dump(), source=source, ref=ref))
+            facts.append(AskFact(**fact.model_dump(), source=source, ref=ref or _corpus_ref(tool)))
             continue
         if source == "knowledge":
             ref = _handbook_ref(fact.evidence_id, index)
@@ -340,6 +346,34 @@ def build_response(
         sources=log.reports(),
         conversation_id=conversation_id,
     )
+
+
+def found_counts(
+    response: AskResponse, index: dict[str, dict[str, Any]], workspace_items: int
+) -> dict[Source, int]:
+    """What each source's progress line says was found: UB's records; for
+    Workspace, the items its own call grounded plus the distinct documents
+    the answer cites from the corpora (a corpus reports as `workspace`, and
+    on a corpus turn the Workspace call grounds nothing, so without them the
+    line said "Checked Workspace" over an answer quoting a corpus); for the
+    handbook, the distinct documents the answer cites.
+
+    A corpus document counts only from a passage row (`<document>#<n>`): a
+    citation of the result's own `found` or `message` names no document."""
+    corpus_documents = set()
+    for fact in response.facts:
+        tool = _tool_of(fact.evidence_id, index)
+        if tool not in corpus.TOOL_NAMES or fact.ref is None:
+            continue
+        row = fact.evidence_id[len(tool) + 1 :].split(":", 1)[0]
+        if "#" in row:
+            corpus_documents.add(fact.ref.id)
+    handbook_documents = {f.ref.id for f in response.facts if f.source == "knowledge" and f.ref}
+    return {
+        "ub": len(response.records),
+        "workspace": workspace_items + len(corpus_documents),
+        "knowledge": len(handbook_documents),
+    }
 
 
 def error_response(
@@ -525,23 +559,20 @@ class AskTurn(BaseAgent):
                 actions=EventActions(state_delta=ws.session_delta),
             )
 
+        index = evidence_index(ctx.invocation_id)
         response = build_response(
             AnswerPayload.model_validate(payload),
-            evidence_index(ctx.invocation_id),
+            index,
             log,
             conversation_id,
             workspace_facts=ws.facts,
         )
+        counts = found_counts(response, index, ws.items)
         for source, report in response.sources.items():
             if report.status == "skipped":
                 continue
             name = SOURCE_NAMES[source]
-            documents = {f.ref.id for f in response.facts if f.source == "knowledge" and f.ref}
-            found = {
-                "ub": len(response.records),
-                "workspace": ws.items,
-                "knowledge": len(documents),
-            }.get(source, 0)
+            found = counts.get(source, 0)
             noun = {"workspace": "item", "knowledge": "document"}.get(source, "record")
             if report.error is not None:
                 text = f"Couldn't read {name} ({report.error.code})"

@@ -34,8 +34,10 @@ from .answer import AnswerPayload, Fact
 
 # "resourcing" is the planners' source (Runn and Float, through resourcing;
 # UB #302 renamed it from "runn", which UB still accepts as an alias).
-# `knowledge` is the HR handbook UB relays from Drive (tools/handbook.py),
-# reported `skipped` on an engine that doesn't offer it.
+# `workspace` is Gemini Enterprise as the person: the Workspace call
+# (agents/workspace.py) and every corpus (tools/corpus.py), whose facts carry
+# `document` refs. `knowledge` is the HR handbook UB relays from Drive
+# (tools/handbook.py), reported `skipped` on an engine that doesn't offer it.
 Source = Literal["ub", "resourcing", "workspace", "knowledge"]
 SOURCES: tuple[Source, ...] = ("ub", "resourcing", "workspace", "knowledge")
 
@@ -50,7 +52,12 @@ class Ref(BaseModel):
     """A Workspace item a fact was read from: a document, a mail or Chat
     thread, an event. `id` is Google's; the title is for display, and `uri`
     opens the item for someone who can see it. A handbook fact's ref is the
-    document its passage came from: `type="document"`, the Drive file id."""
+    document its passage came from: `type="document"`, the Drive file id. A
+    corpus fact's (tools/corpus.py) is a `document` too, but its `id` is
+    Gemini Enterprise's document id as the evidence row holds it, and its
+    title starts with the corpus's name. A fact read from a corpus result
+    itself (its `found` or `message`: "nothing on this") names the corpus:
+    `type="corpus"`, the corpus id, its name, no `uri`."""
 
     type: str
     id: str

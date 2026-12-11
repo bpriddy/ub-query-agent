@@ -6,6 +6,19 @@ describe what controls were added; operational detail that could narrow
 an attacker's search space (which values lived where, timing of rotations,
 remaining exposures) lives in internal notes instead of this public log.
 
+### Fixed (2026-12-11)
+
+- **A corpus says why it found nothing, and keeps to its own store (gemini-drives `docs/PLAN.md` P3, P4, P1.3).**
+  - **No seat:** a full seat pool (400 `FAILED_PRECONDITION`, "reached license config quota") is `WORKSPACE_NO_LICENSE`, the same as `LICENSE_INACTIVE`, for every corpus and for the Workspace source. It read `WORKSPACE_UNAVAILABLE`. Any other 400 is unchanged.
+  - **Connector not authorised:** streamAssist's `connectorAuthErrors` with no passages is an error, `CORPUS_AUTH_REQUIRED` (403): "To search <corpus>, open Gemini Enterprise once and allow Drive access, then ask again." Words only, because Ava and Holocron drop every link but UB's `/connect`. Passages found despite it are kept, and a warning names the connectors.
+  - **Skipped:** a question Gemini Enterprise skipped (`assistSkippedReasons`) is the empty result plus `skipped: true`, and the executor says the corpus did not answer it, not that it has nothing on it. The source stays `ok`. The executor's corpus section has one line on it.
+  - **Scope:** with the Drive connectors in `ACTIONS` mode, Gemini Enterprise's Drive tools are not bound to the corpus. `search()` keeps a passage only when every document it was read from sits in the corpus's own data store (`corpus.in_corpus`, on the raw `documentMetadata.document`, carried on the internal `workspace.Passage`; the wire's `Ref` is unchanged). A reference with no document name is dropped. Each search that drops anything logs a warning with the names, never the text. The name pattern is still to be confirmed by the live probe (P1.1).
+- **Corrected: corpora do not use a token "with no Drive scope".** The 2026-12-10 entry, `config.py` and `deploy-prod.env` said so. The token the query service mints carries `drive.readonly` for anyone who granted it (`query_service/connect.py` `CONNECT_SCOPES`); streamAssist needs only its assist scope, and Gemini Enterprise's connector reads Drive with its own per-person authorisation. The connect page's docstring said only the assist scope is recorded on a grant: every connect scope granted is.
+
+### Changed (2026-12-11)
+
+- **Corpus answers name their corpus (P11).** A passage's title is `<corpus name>: <title>`, the name capped at 40 characters, and a document with no title is named by its corpus alone. Ava labels a `workspace` fact by its ref's title, so it now says which corpus a document came from. No schema change. The progress line counts the documents an answer cites from the corpora, so a corpus turn says "Found N items in Workspace", not "Checked Workspace".
+
 ### Fixed (2026-12-10)
 
 - **A corpus is searched once a turn, and "nothing found" is said plainly (#133 review).** On `/ci` the executor searched an empty corpus four times, hit the round cap and timed out at 120 s.
@@ -15,7 +28,7 @@ remaining exposures) lives in internal notes instead of this public log.
 ### Added (2026-12-10)
 
 - **Corpora as /ask sources (`CORPUS_SOURCE`, on in prod).** A corpus is a curated set of documents on shared drives with its own Gemini Enterprise app (bpriddy/gemini-drives): `anoma` (the HR handbook's office folders), `dna` (DNA's learning sessions) and `central-intelligence`. Gemini Enterprise searches it as the person, so Drive decides what they can read.
-  - **Tools** (`tools/corpus.py`): one `search_<id>` per corpus, generated from `corpus_registry.py` (vendored from gemini-drives' registry until UB serves `/corpora`). Each calls `agents/workspace.stream_assist` on its own engine and store with the token the query service already mints; no Drive scope. Grounded passages become `<document id>#<n>` evidence rows, like the handbook's. Facts report as `workspace` (UB reads an unknown source as `ub`) with a `document` ref; Gemini Enterprise's own summary is never a fact.
+  - **Tools** (`tools/corpus.py`): one `search_<id>` per corpus, generated from `corpus_registry.py` (vendored from gemini-drives' registry until UB serves `/corpora`). Each calls `agents/workspace.stream_assist` on its own engine and store with the token the query service already mints (its assist scope; the token also carries `drive.readonly` for anyone who granted it: corrected 2026-12-11, this said "no Drive scope"). Grounded passages become `<document id>#<n>` evidence rows, like the handbook's. Facts report as `workspace` (UB reads an unknown source as `ub`) with a `document` ref; Gemini Enterprise's own summary is never a fact.
   - **Targeting:** `/<alias> …` at the start of a message (`/hr`, `/handbook`, `/dna`, `/ci`) names a corpus, matched strictly in code. Plain words ("ask HR what…") are the router's: `RouterDecision.corpus`, kept only for a known corpus. `decision_from` settles it (a slash command wins and counts before the router answers), the dispatcher sends such a turn down the deep path, and `corpus_gate` offers that corpus's tool alone.
   - **Prompts:** the executor's corpus section and the router's `corpus` note are generated from the registry and appended only where corpora are offered; elsewhere both prompts are unchanged.
   - Taras's HR handbook relay (`search_hr_handbook`, `KNOWLEDGE_SOURCE`) is unchanged and runs beside `search_anoma`.

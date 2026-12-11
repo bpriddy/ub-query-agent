@@ -4,10 +4,11 @@ The connect page (ub-query-agent#93).
 Pinned here:
 
   * start sends the person to Google with the existing client, the assist
-    scope, offline access and a state bound to a sealed cookie;
+    and Drive scopes, offline access and a state bound to a sealed cookie;
   * the callback refuses a missing, changed or foreign state, stores the grant
-    under the person UB names (sign in with UB), records only the assist
-    scope, and closes the UB session it opened;
+    under the person UB names (sign in with UB), records the connect scopes
+    granted (the assist scope, and Drive when ticked), and closes the UB
+    session it opened;
   * a consent without the assist scope or without a refresh token stores
     nothing;
   * "manage" signs in without asking for the grant and changes nothing;

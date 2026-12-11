@@ -18,10 +18,14 @@ which is the person `/ask` mints for (D28). The UB session that exchange
 opens is closed at once (`/auth/logout`): the page needs one answer, not a
 session.
 
-**Scopes.** `discoveryengine.assist.readwrite` is the grant: it lets the
-query agent call Gemini Enterprise's streamAssist as the person, nothing
-else. `openid email` come with it because UB's exchange reads the person's
-address from Google. Only the assist scope is recorded on the grant. "Manage"
+**Scopes.** Connect asks for `CONNECT_SCOPES`:
+`discoveryengine.assist.readwrite`, which lets the query agent call Gemini
+Enterprise's streamAssist as the person (Workspace and the corpora) and
+without which nothing is stored, and `drive.readonly`, which UB's HR handbook
+relay reads Drive with and the person may untick. `openid email` come with
+them because UB's exchange reads the person's address from Google. The
+connect scopes the person granted are recorded on the grant, and every token
+minted from it carries them; the identity scopes are not recorded. "Manage"
 (see the grant, disconnect) signs in with `openid email` alone and changes
 nothing.
 

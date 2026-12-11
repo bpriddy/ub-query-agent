@@ -529,12 +529,29 @@ KNOWLEDGE_SOURCE: bool = os.environ.get("KNOWLEDGE_SOURCE", "0").lower() in (
 
 # The corpora as /ask sources (tools/corpus.py): one Gemini Enterprise app per
 # corpus (bpriddy/gemini-drives), searched with streamAssist as the person,
-# with the Google token this service mints into temp:workspace_token (the
-# connection's discoveryengine scope; no Drive scope). Offered only on the /ask
+# with the Google token this service mints into temp:workspace_token. That
+# token carries the connect grant's scopes (query_service/connect.py
+# CONNECT_SCOPES): discoveryengine.assist.readwrite, which streamAssist needs,
+# and drive.readonly for anyone who granted it. Gemini Enterprise's Drive
+# connector reads Drive with its own per-person authorisation (until the person
+# gives it, a corpus says CORPUS_AUTH_REQUIRED). Offered only on the /ask
 # engine (ASK_CONTRACT) and only when on. Each corpus is a `search_<id>` tool;
 # its facts report as `workspace`, which UB already knows. Off, the default,
 # the engine's tools and prompts are unchanged. Read at import.
 CORPUS_SOURCE: bool = os.environ.get("CORPUS_SOURCE", "0").lower() in ("1", "true", "yes")
+
+# How a corpus tool reads its Gemini Enterprise app (tools/corpus.py).
+# `assist`, the default: streamAssist, Gemini's agentic layer answering from the
+# corpus. `search`: the app's ranked search (servingConfigs/default_search),
+# as the person, with the model's other wordings and title matches first, as
+# the HR handbook relay ranks. A proposal (gemini-drives docs/PLAN.md P1,
+# gemini-drives#2): through the API streamAssist returns no references and
+# needs a per-person consent in the Gemini Enterprise web app; search returns
+# the documents with links and needs no consent. Anything else reads as
+# `assist`. Read at import for the tools' signatures, at call time for the call.
+CORPUS_MODE: str = os.environ.get("CORPUS_MODE", "assist").strip().lower()
+if CORPUS_MODE not in ("assist", "search"):
+    CORPUS_MODE = "assist"
 
 # Workspace as a /ask source (gub-agent#90, agents/workspace.py): Gemini
 # Enterprise's streamAssist, called as the person with the token the query

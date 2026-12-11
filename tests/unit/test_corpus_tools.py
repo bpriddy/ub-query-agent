@@ -10,6 +10,10 @@ engine and store with the turn's token, adds the office only where the corpus
 takes it, and turns grounded passages into colon-free evidence rows; no call
 without a token; failures come back as error dicts; and a cited passage
 becomes a `workspace` fact naming its document, while the summary is never citable.
+A connector the person has not authorised, and a question Gemini Enterprise
+skipped, are said as such, never as "nothing found". Only passages from the
+corpus's own data store are kept, and every drop is logged. A passage's title
+names its corpus, and a corpus turn's progress line counts what it found.
 """
 
 from __future__ import annotations
@@ -20,12 +24,24 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from google.adk.agents import BaseAgent
+from google.adk.events import Event, EventActions
+from google.adk.runners import InMemoryRunner
+from google.genai import types as genai_types
 
 from gub_agent.agents import workspace
-from gub_agent.agents.ask import SourceLog, build_response, source_of
+from gub_agent.agents.ask import (
+    ASK_ANSWER_KEY,
+    PROGRESS_KEY,
+    AskTurn,
+    SourceLog,
+    build_response,
+    source_of,
+)
 from gub_agent.agents.evidence_index import evidence_index, record_evidence, reset_evidence_index
+from gub_agent.agents.formatter import ANSWER_STATE_KEY
 from gub_agent.schemas.answer import AnswerPayload
-from gub_agent.schemas.ask import Ref
+from gub_agent.schemas.ask import AskResponse, Ref
 from gub_agent.tools import corpus
 
 from .test_format_gate import _valid_dict
@@ -114,6 +130,11 @@ def _tool(name: str):
     return next(t for t in corpus.CORPUS_TOOLS if t.__name__ == name)
 
 
+def _doc(corpus_id: str, doc: str) -> str:
+    """A document's raw resource name in a corpus's own store."""
+    return f"{corpus.BY_ID[corpus_id].data_store}/branches/0/documents/{doc}"
+
+
 RESULT = workspace.WorkspaceResult(
     text="The LA office gets 15 days.",
     passages=[
@@ -123,6 +144,7 @@ RESULT = workspace.WorkspaceResult(
                 Ref(type="doc", id="doc:A1/b", title="LA PTO policy", uri="https://drive/a"),
                 Ref(type="doc", id="other", title="Other"),
             ],
+            documents=(_doc("anoma", "doc-A1-b"), _doc("anoma", "other")),
         ),
         workspace.Passage(text="   ", refs=[Ref(type="doc", id="d2")]),
         workspace.Passage(text="No ref here.", refs=[]),
@@ -158,7 +180,7 @@ def test_a_search_calls_its_own_engine_and_store_as_the_person(monkeypatch):
             {
                 "id": "doc_A1_b#0",
                 "document_id": "doc_A1_b",
-                "title": "LA PTO policy",
+                "title": "Anoma (HR handbook): LA PTO policy",
                 "text": "Employees in LA accrue 15 days of PTO.",
                 "link": "https://drive/a",
             }
@@ -172,10 +194,34 @@ def test_no_token_no_call(monkeypatch):
     assert out["code"] == "WORKSPACE_NOT_CONNECTED"
 
 
+# A full seat pool, as streamAssist answers it: a one-element array holding a
+# 400 FAILED_PRECONDITION. "reached license config quota" is the phrase prod
+# logged (gemini-drives docs/PLAN.md P3); the rest of the wording is a sample.
+QUOTA_BODY = json.dumps(
+    [
+        {
+            "error": {
+                "code": 400,
+                "message": (
+                    "Unable to assign a license to the user: reached license config quota "
+                    "for projects/843516467880/locations/global/licenseConfigs/default."
+                ),
+                "status": "FAILED_PRECONDITION",
+            }
+        }
+    ]
+)
+
+
 def test_a_failed_call_is_an_error_dict(monkeypatch):
-    err = workspace.StreamAssistError(400, "FAILED_PRECONDITION", "quota")
+    # Built as workspace._attempt builds it from the response.
+    err = workspace.StreamAssistError(400, workspace.error_reason(QUOTA_BODY), QUOTA_BODY[:500])
+    assert err.reason == "FAILED_PRECONDITION"
     out, _ = _run(monkeypatch, "search_dna", "angry clients", raises=err)
-    assert out["error"] is True and out["status"] == 400 and out["code"]
+    assert out["error"] is True and out["status"] == 400
+    # No seat for the person: a licence gap, not "Gemini Enterprise is down".
+    assert out["code"] == "WORKSPACE_NO_LICENSE"
+    assert out["message"] == "You don't have a Gemini Enterprise licence."
 
 
 def test_any_other_failure_is_an_error_dict_not_a_crash(monkeypatch):
@@ -279,3 +325,365 @@ def test_a_corpus_is_searched_once_per_pass():
     assert circuit_breaker(ci, {"question": "angry clients"}, ctx) is None
     reset_tool_budget(ctx)  # a critic retry is a new pass
     assert circuit_breaker(dna, {"question": "angry clients"}, ctx) is None
+
+
+# ── auth and skip are not "nothing found" (gemini-drives docs/PLAN.md P4) ────
+
+CONNECTOR = "projects/843516467880/locations/global/collections/corpus-dna/dataConnector"
+
+
+def test_an_unauthorised_connector_is_auth_required_not_nothing_found(monkeypatch, caplog):
+    unauthorised = workspace.WorkspaceResult(
+        text="I can't reach Drive.", unauthorized_connectors=[CONNECTOR]
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_dna", "angry clients", result=unauthorised)
+    assert out == {
+        "error": True,
+        "status": 403,
+        "code": "CORPUS_AUTH_REQUIRED",
+        "message": (
+            "To search DNA, open Gemini Enterprise once and allow Drive access, then ask again."
+        ),
+    }
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert CONNECTOR in caplog.text and "passages=0" in caplog.text
+    assert "CORPUS_AUTH_REQUIRED" in caplog.text  # the daily count's key
+
+    # A failed source, with the code UB gets; no link for a client to drop.
+    log = SourceLog()
+    log.called("search_dna")
+    log.answered("search_dna", out)
+    report = log.reports()["workspace"]
+    assert report.status == "error"
+    assert report.error is not None
+    assert (report.error.code, report.error.link) == ("CORPUS_AUTH_REQUIRED", None)
+
+
+def test_the_auth_message_is_words_only(monkeypatch):
+    # Ava and Holocron drop every link but UB's /connect.
+    unauthorised = workspace.WorkspaceResult(unauthorized_connectors=[CONNECTOR])
+    for c in corpus.CORPORA:
+        out, _ = _run(monkeypatch, c.tool_name, "a question", result=unauthorised)
+        assert out["code"] == "CORPUS_AUTH_REQUIRED"
+        assert c.name in out["message"]
+        for link in ("http", "://", "www.", ".com"):
+            assert link not in out["message"].lower()
+
+
+def test_passages_found_despite_an_unauthorised_connector_are_kept(monkeypatch, caplog):
+    partly = workspace.WorkspaceResult(
+        text=RESULT.text, passages=RESULT.passages, unauthorized_connectors=[CONNECTOR]
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_anoma", "How much PTO do I get?", result=partly)
+    assert "error" not in out
+    assert [p["document_id"] for p in out["passages"]] == ["doc_A1_b"]
+    assert out["_summary"] == RESULT.text
+    assert CONNECTOR in caplog.text and "passages=1" in caplog.text
+    assert "CORPUS_AUTH_REQUIRED" not in caplog.text
+
+
+def test_a_skipped_question_is_not_nothing_found(monkeypatch):
+    skipped = workspace.WorkspaceResult(text="I can only help with work questions.", skipped=True)
+    out, _ = _run(monkeypatch, "search_dna", "tell me a joke", result=skipped)
+    assert out["passages"] == [] and out["found"] == 0 and out["skipped"] is True
+    assert "error" not in out and "_summary" not in out
+    assert "Gemini Enterprise skipped this question" in out["message"]
+    assert "DNA did not answer this question" in out["message"]
+    assert "Do not search it again" in out["message"]
+
+    # The source answered: `ok`, not a failed source.
+    log = SourceLog()
+    log.called("search_dna")
+    log.answered("search_dna", out)
+    assert log.reports()["workspace"].status == "ok"
+
+
+def test_the_executor_is_told_what_skipped_means():
+    assert "`skipped: true`" in corpus.executor_guidance()
+
+
+# ── scope: only the corpus's own store (gemini-drives docs/PLAN.md P1.3) ─────
+
+ANOMA = corpus.BY_ID["anoma"]
+
+
+@pytest.mark.parametrize(
+    ("name", "inside"),
+    [
+        (_doc("anoma", "1AbC"), True),
+        # Only the store segment is compared: a reply may spell the project or
+        # the collection differently.
+        (
+            "projects/os-test-491819/locations/global/collections/corpus-anoma"
+            "/dataStores/corpus-anoma_google_drive/branches/0/documents/1AbC",
+            True,
+        ),
+        (_doc("dna", "1AbC"), False),  # another corpus's store
+        (_doc("anoma", "1AbC").replace("_google_drive/", "_google_drive2/"), False),
+        (
+            "projects/p/locations/global/collections/default_collection"
+            "/dataStores/gdrive_1_google_drive/branches/0/documents/corpus-anoma_google_drive",
+            False,  # the store id as a document id is not the store
+        ),
+        ("projects/p/locations/global/collections/c/dataStores/corpus-anoma_google_drive", False),
+        ("https://docs.google.com/document/d/1AbC", False),
+        ("", False),
+        (None, False),  # no name, no proof
+    ],
+)
+def test_a_document_is_in_a_corpus_only_under_its_own_store(name, inside):
+    assert corpus.in_corpus(ANOMA, name) is inside
+
+
+def _passage(text: str, doc_id: str, documents: tuple) -> workspace.Passage:
+    return workspace.Passage(
+        text=text,
+        refs=[Ref(type="doc", id=doc_id, title=f"Title {doc_id}")],
+        documents=documents,
+    )
+
+
+def test_passages_from_outside_the_corpus_are_dropped_and_logged(monkeypatch, caplog):
+    other = _doc("dna", "canary")
+    mixed = workspace.WorkspaceResult(
+        text="Fifteen days, or twenty.",
+        passages=[
+            _passage("In scope.", "inside", (_doc("anoma", "inside"),)),
+            _passage("Secret canary text.", "canary", (other,)),
+            _passage("A uri-only reference.", "nameless", (None,)),
+            _passage("Built without names.", "unknown", ()),
+            # Named after an in-scope document, but read partly from outside.
+            workspace.Passage(
+                text="Half in, half out.",
+                refs=[Ref(type="doc", id="half"), Ref(type="doc", id="canary")],
+                documents=(_doc("anoma", "half"), other),
+            ),
+        ],
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=mixed)
+    assert [p["document_id"] for p in out["passages"]] == ["inside"]
+    # Gemini Enterprise's answer may quote what was dropped: not passed on.
+    assert "_summary" not in out
+    [line] = [r.getMessage() for r in caplog.records]
+    assert line.startswith("corpus anoma: dropped 4 passage(s) not in its store")
+    assert ANOMA.data_store_id in line and "kept=1" in line
+    assert other in line and "<no document name>" in line
+    assert line.count(other) == 1  # each name once
+    for text in ("canary text", "uri-only", "Half in"):
+        assert text not in caplog.text  # names only, never passage text
+
+
+def test_a_corpus_with_every_passage_dropped_reads_found_zero(monkeypatch, caplog):
+    outside = workspace.WorkspaceResult(
+        text="From some other drive.",
+        passages=[_passage("Elsewhere.", "x", (_doc("dna", "x"),))],
+    )
+    with caplog.at_level("WARNING", logger="gub_agent.tools.corpus"):
+        out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=outside)
+    assert out["passages"] == [] and out["found"] == 0 and "_summary" not in out
+    assert "dropped 1 passage(s)" in caplog.text and "kept=0" in caplog.text
+
+
+def test_the_raw_document_name_is_threaded_from_the_reply_to_the_filter(monkeypatch):
+    # End to end through the accumulator: the reply's documentMetadata.document
+    # reaches the filter, though the wire's Ref keeps only its last segment.
+    def ref(document: str | None, title: str) -> dict:
+        meta = {"title": title, "uri": f"https://docs.google.com/d/{title}"}
+        if document:
+            meta["document"] = document
+        return {"documentMetadata": meta}
+
+    acc = workspace._Accumulator()
+    acc.fold(
+        {
+            "answer": {
+                "replies": [
+                    {
+                        "groundedContent": {
+                            "content": {"text": "abc"},
+                            "textGroundingMetadata": {
+                                "segments": [
+                                    {"text": "from the corpus", "referenceIndices": [0]},
+                                    {"text": "from elsewhere", "referenceIndices": [1]},
+                                    {"text": "from a uri only", "referenceIndices": [2]},
+                                ],
+                                "references": [
+                                    ref(_doc("anoma", "in1"), "in1"),
+                                    ref(_doc("dna", "out1"), "out1"),
+                                    ref(None, "nameless"),
+                                ],
+                            },
+                        }
+                    }
+                ]
+            }
+        }
+    )
+    result = acc.result()
+    assert [p.documents for p in result.passages] == [
+        (_doc("anoma", "in1"),),
+        (_doc("dna", "out1"),),
+        (None,),
+    ]
+    assert [p.refs[0].id for p in result.passages] == ["in1", "out1", "nameless"]
+    out, _ = _run(monkeypatch, "search_anoma", "How much PTO?", result=result)
+    assert [p["document_id"] for p in out["passages"]] == ["in1"]
+
+
+# ── answers name the corpus (gemini-drives docs/PLAN.md P11) ─────────────────
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("LA PTO policy", "Anoma (HR handbook): LA PTO policy"),
+        ("  LA PTO policy ", "Anoma (HR handbook): LA PTO policy"),
+        ("", "Anoma (HR handbook)"),  # no title: the corpus alone, never nothing
+        ("   ", "Anoma (HR handbook)"),
+        (None, "Anoma (HR handbook)"),
+    ],
+)
+def test_a_passage_title_names_its_corpus(title, expected):
+    assert corpus.passage_title(ANOMA, title) == expected
+
+
+def test_a_long_corpus_name_is_capped_in_the_title():
+    from dataclasses import replace
+
+    long = replace(ANOMA, name="The Agency's Complete Library of Every Pitch Ever Written")
+    title = corpus.passage_title(long, "Cars, 2019")
+    prefix, rest = title.split(": ", 1)
+    assert len(prefix) <= corpus.MAX_TITLE_PREFIX
+    assert prefix == "The Agency's Complete Library of Every…"
+    assert rest == "Cars, 2019"
+    assert corpus.passage_title(long, "") == prefix
+
+
+def test_the_prefixed_title_reaches_the_wire_ref(monkeypatch):
+    # search() → the evidence index → build_response → AskFact.ref.title.
+    out, _ = _run(monkeypatch, "search_anoma", "How much PTO do I get?", office="LA")
+    ctx = SimpleNamespace(invocation_id="inv-corpus-title")
+    reset_evidence_index(ctx)
+    record_evidence(SimpleNamespace(name="search_anoma"), {}, ctx, out)
+    log = SourceLog()
+    log.called("search_anoma")
+    log.answered("search_anoma", out)
+    response = build_response(
+        _payload("search_anoma:doc_A1_b#0:text"), evidence_index(ctx.invocation_id), log, None
+    )
+    [fact] = response.facts
+    assert fact.ref is not None
+    assert (fact.ref.type, fact.ref.id, fact.ref.title, fact.ref.uri) == (
+        "document",
+        "doc_A1_b",
+        "Anoma (HR handbook): LA PTO policy",
+        "https://drive/a",
+    )
+
+
+def test_a_found_count_counts_cited_corpus_documents_not_result_scalars():
+    from gub_agent.agents.ask import found_counts
+
+    ctx = SimpleNamespace(invocation_id="inv-corpus-count")
+    reset_evidence_index(ctx)
+    second = {**ROW, "id": "doc_A1_b#1", "text": "Carry-over is capped at 5 days."}
+    record_evidence(SimpleNamespace(name="search_anoma"), {}, ctx, {"passages": [ROW, second]})
+    record_evidence(
+        SimpleNamespace(name="search_dna"),
+        {},
+        ctx,
+        {"passages": [], "found": 0, "message": "DNA has nothing on this."},
+    )
+    index = evidence_index(ctx.invocation_id)
+    base = _valid_dict()
+    [template] = base["facts"]
+    cited = ["search_anoma:doc_A1_b#0:text", "search_anoma:doc_A1_b#1:text", "search_dna:message"]
+    base["facts"] = [{**template, "evidence_id": e, "entity_id": None} for e in cited]
+    base["citations"] = cited
+    log = SourceLog()
+    log.called("search_anoma")
+    log.answered("search_anoma", {"passages": [ROW, second]})
+    response = build_response(AnswerPayload.model_validate(base), index, log, None)
+    # Two passages of one document, and a citation of DNA's "nothing found",
+    # which names the corpus, not a document called "message".
+    assert [f.ref.model_dump() if f.ref else None for f in response.facts][2] == {
+        "type": "corpus",
+        "id": "dna",
+        "title": "DNA",
+        "uri": None,
+    }
+    assert [f.ref.type for f in response.facts] == ["document", "document", "corpus"]
+    assert found_counts(response, index, 0)["workspace"] == 1
+    assert found_counts(response, index, 2)["workspace"] == 3
+
+
+class _CorpusRoot(BaseAgent):
+    """A corpus-only turn: the executor searches a corpus, then the format
+    gate's payload cites the passage."""
+
+    async def _run_async_impl(self, ctx):
+        reset_evidence_index(ctx)
+        call = genai_types.FunctionCall(name="search_anoma", args={"question": "PTO?"})
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            content=genai_types.Content(role="model", parts=[genai_types.Part(function_call=call)]),
+        )
+        out = {"_summary": "15 days.", "passages": [ROW]}
+        record_evidence(SimpleNamespace(name="search_anoma"), {}, ctx, out)
+        answer = genai_types.FunctionResponse(name="search_anoma", response=out)
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            content=genai_types.Content(
+                role="user", parts=[genai_types.Part(function_response=answer)]
+            ),
+        )
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            actions=EventActions(
+                state_delta={
+                    ANSWER_STATE_KEY: _payload("search_anoma:doc_A1_b#0:text").model_dump(
+                        exclude_none=True
+                    )
+                }
+            ),
+        )
+
+
+async def test_a_corpus_turn_says_what_it_found_in_workspace(monkeypatch):
+    from gub_agent import config
+
+    monkeypatch.setattr(config, "WORKSPACE_ENGINE", "")  # no Workspace call: ws.items == 0
+    runner = InMemoryRunner(agent=AskTurn(name="ask", sub_agents=[_CorpusRoot(name="r")]))
+    session = await runner.session_service.create_session(app_name=runner.app_name, user_id="u")
+    message = genai_types.Content(role="user", parts=[genai_types.Part(text="/hr PTO?")])
+    streamed = [
+        e async for e in runner.run_async(user_id="u", session_id=session.id, new_message=message)
+    ]
+    progress = [
+        e.custom_metadata[PROGRESS_KEY]
+        for e in streamed
+        if PROGRESS_KEY in (e.custom_metadata or {})
+    ]
+    answer = AskResponse.model_validate(streamed[-1].custom_metadata[ASK_ANSWER_KEY])
+    assert answer.sources["workspace"].status == "ok"
+    assert [(f.source, f.ref.id) for f in answer.facts if f.ref] == [("workspace", "doc_A1_b")]
+    assert progress[-1] == {
+        "step": "source",
+        "text": "Found 1 item in Workspace",
+        "source": "workspace",
+        "status": "ok",
+    }
+
+
+@pytest.mark.parametrize(
+    "row, document",
+    [("doc_A1_b#0", "doc_A1_b"), ("message", None), ("found", None), ("#3", None), ("", None)],
+)
+def test_only_a_passage_row_names_a_document(row, document):
+    assert corpus.document_of(row) == document
